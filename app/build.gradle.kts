@@ -56,7 +56,7 @@ android {
         @Suppress("ExpiredTargetSdkVersion")
         targetSdk = 28
         versionCode = gitVersionCode
-        versionName = "0.3.0-alpha"
+        versionName = "0.3.1-alpha"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -86,7 +86,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             isDebuggable = false
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")

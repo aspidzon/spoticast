@@ -550,6 +550,26 @@ fun SettingsScreen(
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = SpotifyGreen)
                             Text(u.status, style = MaterialTheme.typography.bodyMedium, color = SpotifyGreen)
                         }
+                        if (u.confirmIntent != null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(u.confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
+                                    shape = CircleShape,
+                                ) {
+                                    Text(stringResource(R.string.settings_open_installer))
+                                }
+                                TextButton(onClick = { AppUpdater.reset() }) {
+                                    Text(stringResource(R.string.common_cancel))
+                                }
+                            }
+                        }
                     }
 
                     is UpdateUiState.Error -> {

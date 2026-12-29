@@ -54,7 +54,10 @@ sealed class UpdateUiState {
     ) : UpdateUiState()
     data class NeedsInstallPermission(val available: Available) : UpdateUiState()
     data class Downloading(val fraction: Float, val status: String) : UpdateUiState()
-    data class Installing(val status: String) : UpdateUiState()
+    data class Installing(
+        val status: String,
+        val confirmIntent: Intent? = null,
+    ) : UpdateUiState()
     data class Error(val message: String) : UpdateUiState()
 }
 
@@ -280,8 +283,14 @@ object AppUpdater {
 
     private fun commitPackageInstallerSession(context: Context, apkFile: File) {
         val pi = context.packageManager.packageInstaller
+        runCatching {
+            pi.mySessions.forEach { stale ->
+                runCatching { pi.abandonSession(stale.sessionId) }
+            }
+        }
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
+            setSize(apkFile.length())
         }
         val sessionId = pi.createSession(params)
         try {
@@ -326,6 +335,12 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 }
                 if (confirmIntent != null) {
                     confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    AppUpdater.setState(
+                        UpdateUiState.Installing(
+                            status = "Confirma la actualización en el diálogo del sistema",
+                            confirmIntent = confirmIntent,
+                        ),
+                    )
                     runCatching { context.startActivity(confirmIntent) }
                 }
             }
