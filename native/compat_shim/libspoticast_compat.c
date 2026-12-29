@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -85,6 +86,14 @@ static void spoticast_compat_init(void) {
     sa.sa_flags = SA_SIGINFO;
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSYS, &sa, NULL);
+
+    /* Tie child lifetime to the parent app process (like Spotifast's owned.rs) */
+    const char *die_flag = getenv("SPOTICAST_DIE_WITH_PARENT");
+    if (die_flag && strcmp(die_flag, "1") == 0) {
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) == 0 && getppid() == 1) {
+            _exit(1);
+        }
+    }
 }
 
 /*

@@ -5,6 +5,13 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val gitVersionCode: Int = runCatching {
+    val count = providers.exec {
+        commandLine("git", "rev-list", "--count", "HEAD")
+    }.standardOutput.asText.get().trim().toInt()
+    (count + 1).coerceAtLeast(2)
+}.getOrDefault(2)
+
 android {
     namespace = "dev.spoticast.app"
     compileSdk = 36
@@ -17,8 +24,8 @@ android {
         // Soloist binaries from filesDir via the bundled glibc dynamic linker.
         @Suppress("ExpiredTargetSdkVersion")
         targetSdk = 28
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = gitVersionCode
+        versionName = "0.2.0-alpha"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

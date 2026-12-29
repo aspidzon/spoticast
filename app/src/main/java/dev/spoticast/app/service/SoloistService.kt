@@ -39,7 +39,22 @@ import kotlinx.coroutines.launch
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.util.concurrent.Executors
 import kotlin.math.min
+
+/**
+ * Forks Soloist from a single OS thread that lives for the entire lifetime of the
+ * Android app process. Required because Linux PR_SET_PDEATHSIG fires when the
+ * *forking thread* exits, not merely when the parent process exits.
+ */
+private object SoloistProcessSpawner {
+    private val executor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "soloist-spawner").apply { isDaemon = true }
+    }
+
+    fun spawn(pb: ProcessBuilder): Process =
+        executor.submit<Process> { pb.start() }.get()
+}
 
 enum class ServiceStatus {
     STOPPED,
@@ -303,6 +318,7 @@ class SoloistService : Service() {
                 pb.directory(env.dataDir)
                 val procEnv = pb.environment()
                 procEnv["LD_PRELOAD"] = env.compatShimFile.absolutePath
+                procEnv["SPOTICAST_DIE_WITH_PARENT"] = "1"
                 procEnv["GLIBC_TUNABLES"] = "glibc.pthread.rseq=0"
                 procEnv["SPOTICAST_AUDIO_PORT"] = audioPort.toString()
                 procEnv["SPOTICAST_DNS_PORT"] = dnsPort.toString()
@@ -320,7 +336,7 @@ class SoloistService : Service() {
 
                 val startedAtMs = System.currentTimeMillis()
                 val process = try {
-                    pb.start()
+                    SoloistProcessSpawner.spawn(pb)
                 } catch (e: Exception) {
                     LogStore.error("Supervisor", "No se pudo lanzar el proceso: ${e.message}")
                     setStatus(ServiceStatus.ERROR, "Error al iniciar Soloist: ${e.message}")
