@@ -187,6 +187,8 @@ class AudioBridgeServer(context: Context) : Closeable {
         var corked = true
         var fadeFramesDone = 0
         var fadeTotalFrames = 0
+        var needsPrerollSilence = true
+        var hasBufferedData = false
         var floatScratch = FloatArray(0)
         var shortScratch = ShortArray(0)
 
@@ -223,6 +225,8 @@ class AudioBridgeServer(context: Context) : Closeable {
                         corked = true
                         fadeFramesDone = 0
                         fadeTotalFrames = (spec.sampleRate * FADE_IN_MS) / 1000
+                        needsPrerollSilence = true
+                        hasBufferedData = false
 
                         synchronized(trackLock) {
                             val existing = sharedTrack
@@ -230,8 +234,7 @@ class AudioBridgeServer(context: Context) : Closeable {
                                 sharedSpec == spec &&
                                 existing.state == AudioTrack.STATE_INITIALIZED
                             if (reused) {
-                                pauseAndFlushLocked(existing!!)
-                                existing.setVolume(currentGain)
+                                smoothMuteAndPauseLocked(existing!!, flush = true)
                                 LogStore.info(
                                     "AudioBridge",
                                     "Reutilizando AudioTrack: ${spec.sampleRate} Hz · ${spec.channels}ch · fmt=${spec.paFormat}",
@@ -242,7 +245,7 @@ class AudioBridgeServer(context: Context) : Closeable {
                                 sharedTrack = created.first
                                 sharedUseFloat = created.second
                                 sharedSpec = spec
-                                created.first.setVolume(currentGain)
+                                runCatching { created.first.setVolume(0f) }
                                 LogStore.info(
                                     "AudioBridge",
                                     "Stream abierto: ${spec.sampleRate} Hz · ${spec.channels}ch · " +
@@ -264,6 +267,7 @@ class AudioBridgeServer(context: Context) : Closeable {
                             corked = corked,
                             fadeFramesDone = fadeFramesDone,
                             fadeTotalFrames = fadeTotalFrames,
+                            needsPrerollSilence = needsPrerollSilence,
                             floatScratchProvider = { size ->
                                 if (floatScratch.size < size) floatScratch = FloatArray(size)
                                 floatScratch
@@ -272,8 +276,10 @@ class AudioBridgeServer(context: Context) : Closeable {
                                 if (shortScratch.size < size) shortScratch = ShortArray(size)
                                 shortScratch
                             },
-                        ) { newDone ->
+                        ) { newDone, prerollDone, wroteData ->
                             fadeFramesDone = newDone
+                            if (prerollDone) needsPrerollSilence = false
+                            if (wroteData) hasBufferedData = true
                         }
                         if (!wroteOk && !isCurrentSession(sid)) break
                     }
@@ -287,10 +293,11 @@ class AudioBridgeServer(context: Context) : Closeable {
                         synchronized(trackLock) {
                             if (isCurrentSession(sid)) {
                                 sharedTrack?.let { t ->
-                                    runCatching {
-                                        if (corked) {
-                                            if (t.playState == AudioTrack.PLAYSTATE_PLAYING) t.pause()
-                                        } else {
+                                    if (corked) {
+                                        smoothMuteAndPauseLocked(t, flush = false)
+                                    } else if (hasBufferedData) {
+                                        runCatching {
+                                            t.setVolume(currentGain)
                                             if (t.playState != AudioTrack.PLAYSTATE_PLAYING) t.play()
                                         }
                                     }
@@ -301,14 +308,12 @@ class AudioBridgeServer(context: Context) : Closeable {
 
                     AudioProtocol.OP_FLUSH -> {
                         fadeFramesDone = 0
+                        needsPrerollSilence = true
+                        hasBufferedData = false
                         synchronized(trackLock) {
                             if (isCurrentSession(sid)) {
-                                sharedTrack?.let { t ->
-                                    runCatching {
-                                        pauseAndFlushLocked(t)
-                                        if (!corked) t.play()
-                                    }
-                                }
+                                // Smooth fade-out & flush without restarting play() on an empty buffer
+                                sharedTrack?.let { t -> smoothMuteAndPauseLocked(t, flush = true) }
                             }
                         }
                     }
@@ -319,17 +324,23 @@ class AudioBridgeServer(context: Context) : Closeable {
                             synchronized(trackLock) {
                                 if (isCurrentSession(sid)) {
                                     currentGain = gain
-                                    sharedTrack?.setVolume(currentGain)
+                                    sharedTrack?.let { t ->
+                                        if (t.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                                            t.setVolume(currentGain)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
 
                     AudioProtocol.OP_CLOSE -> {
+                        needsPrerollSilence = true
+                        hasBufferedData = false
                         synchronized(trackLock) {
                             if (isCurrentSession(sid)) {
-                                // Keep AudioTrack alive (paused & flushed) to avoid DAC pop on next track
-                                sharedTrack?.let { pauseAndFlushLocked(it) }
+                                // Keep AudioTrack alive (faded out, paused & flushed) to avoid DAC pop on next track
+                                sharedTrack?.let { smoothMuteAndPauseLocked(it, flush = true) }
                             }
                         }
                         sessionSpec = null
@@ -341,9 +352,11 @@ class AudioBridgeServer(context: Context) : Closeable {
                 LogStore.warn("AudioBridge", "Sesión de audio cerrada: ${e.message}")
             }
         } finally {
+            needsPrerollSilence = true
+            hasBufferedData = false
             synchronized(trackLock) {
                 if (isCurrentSession(sid)) {
-                    sharedTrack?.let { pauseAndFlushLocked(it) }
+                    sharedTrack?.let { smoothMuteAndPauseLocked(it, flush = true) }
                 }
             }
             runCatching { socket.close() }
@@ -358,10 +371,14 @@ class AudioBridgeServer(context: Context) : Closeable {
         corked: Boolean,
         fadeFramesDone: Int,
         fadeTotalFrames: Int,
+        needsPrerollSilence: Boolean,
         floatScratchProvider: (Int) -> FloatArray,
         shortScratchProvider: (Int) -> ShortArray,
-        onFadeUpdated: (Int) -> Unit,
+        onStateUpdated: (fadeDone: Int, prerollDone: Boolean, wroteData: Boolean) -> Unit,
     ): Boolean {
+        val writeMode = if (corked) AudioTrack.WRITE_NON_BLOCKING else AudioTrack.WRITE_BLOCKING
+        var pendingPreroll = needsPrerollSilence
+
         for (attempt in 0..1) {
             val track: AudioTrack
             val useFloat: Boolean
@@ -370,8 +387,15 @@ class AudioBridgeServer(context: Context) : Closeable {
                 val existing = sharedTrack ?: return false
                 track = existing
                 useFloat = sharedUseFloat
+                if (pendingPreroll) {
+                    writePrerollSilence(track, spec, useFloat)
+                    pendingPreroll = false
+                }
                 if (!corked && track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                    runCatching { track.play() }
+                    runCatching {
+                        track.setVolume(currentGain)
+                        track.play()
+                    }
                 }
             }
 
@@ -391,7 +415,7 @@ class AudioBridgeServer(context: Context) : Closeable {
                         if (attempt == 0) fadeFramesDone else 0,
                         fadeTotalFrames,
                     )
-                    track.write(floatScratch, 0, sampleCount, AudioTrack.WRITE_BLOCKING)
+                    track.write(floatScratch, 0, sampleCount, writeMode)
                 }
                 spec.paFormat == AudioProtocol.PA_SAMPLE_FLOAT32LE && !useFloat -> {
                     val sampleCount = len / 4
@@ -411,10 +435,10 @@ class AudioBridgeServer(context: Context) : Closeable {
                     for (i in 0 until sampleCount) {
                         shortScratch[i] = (floatScratch[i] * 32767f).toInt().toShort()
                     }
-                    track.write(shortScratch, 0, sampleCount, AudioTrack.WRITE_BLOCKING)
+                    track.write(shortScratch, 0, sampleCount, writeMode)
                 }
                 spec.paFormat == AudioProtocol.PA_SAMPLE_S16LE -> {
-                    track.write(payloadBuf, 0, len, AudioTrack.WRITE_BLOCKING)
+                    track.write(payloadBuf, 0, len, writeMode)
                 }
                 spec.paFormat == AudioProtocol.PA_SAMPLE_S32LE -> {
                     val samples = AudioProtocol.s32LeToFloatArray(payloadBuf, len)
@@ -426,19 +450,19 @@ class AudioBridgeServer(context: Context) : Closeable {
                         fadeTotalFrames,
                     )
                     if (useFloat) {
-                        track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
+                        track.write(samples, 0, samples.size, writeMode)
                     } else {
                         val s16 = AudioProtocol.floatToPcm16(samples)
-                        track.write(s16, 0, s16.size, AudioTrack.WRITE_BLOCKING)
+                        track.write(s16, 0, s16.size, writeMode)
                     }
                 }
                 else -> {
-                    track.write(payloadBuf, 0, len, AudioTrack.WRITE_BLOCKING)
+                    track.write(payloadBuf, 0, len, writeMode)
                 }
             }
 
             if (written >= 0) {
-                onFadeUpdated(nextFadeDone)
+                onStateUpdated(nextFadeDone, true, written > 0)
                 return true
             }
 
@@ -451,9 +475,15 @@ class AudioBridgeServer(context: Context) : Closeable {
                     sharedTrack = recreated.first
                     sharedUseFloat = recreated.second
                     sharedSpec = spec
-                    recreated.first.setVolume(currentGain)
+                    writePrerollSilence(recreated.first, spec, recreated.second)
+                    pendingPreroll = false
                     if (!corked) {
-                        runCatching { recreated.first.play() }
+                        runCatching {
+                            recreated.first.setVolume(currentGain)
+                            recreated.first.play()
+                        }
+                    } else {
+                        runCatching { recreated.first.setVolume(0f) }
                     }
                 }
             }
@@ -551,12 +581,32 @@ class AudioBridgeServer(context: Context) : Closeable {
         return track16 to false
     }
 
-    private fun pauseAndFlushLocked(track: AudioTrack) {
+    private fun smoothMuteAndPauseLocked(track: AudioTrack, flush: Boolean) {
         runCatching {
             if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                track.setVolume(0f)
+                runCatching { Thread.sleep(FADE_OUT_SETTLE_MS) }
                 track.pause()
             }
-            track.flush()
+            if (flush) {
+                track.flush()
+            }
+        }
+    }
+
+    private fun writePrerollSilence(
+        track: AudioTrack,
+        spec: AudioProtocol.OpenSpec,
+        useFloat: Boolean,
+    ) {
+        runCatching {
+            val frames = (spec.sampleRate * PREROLL_SILENCE_MS) / 1000
+            val samples = (frames * spec.channels).coerceAtLeast(2)
+            if (useFloat) {
+                track.write(FloatArray(samples), 0, samples, AudioTrack.WRITE_NON_BLOCKING)
+            } else {
+                track.write(ShortArray(samples), 0, samples, AudioTrack.WRITE_NON_BLOCKING)
+            }
         }
     }
 
@@ -587,6 +637,8 @@ class AudioBridgeServer(context: Context) : Closeable {
     }
 
     companion object {
-        private const val FADE_IN_MS = 12
+        private const val FADE_IN_MS = 30
+        private const val PREROLL_SILENCE_MS = 25
+        private const val FADE_OUT_SETTLE_MS = 25L
     }
 }

@@ -108,8 +108,20 @@ class SoloistService : Service() {
     private var dnsBridge: DnsBridgeServer? = null
     private lateinit var wsClient: SoloistWebSocketClient
 
+    private data class PendingResumeSnapshot(
+        val trackUri: String,
+        val positionMs: Long,
+        val wasPlaying: Boolean,
+        val capturedAtMs: Long = System.currentTimeMillis(),
+    )
+
     private var supervisorJob: Job? = null
     private var wsWatcherJob: Job? = null
+    private var resumeJob: Job? = null
+    @Volatile
+    private var lastKnownPlayback: PlaybackUiState = PlaybackUiState()
+    @Volatile
+    private var pendingResume: PendingResumeSnapshot? = null
     @Volatile
     private var soloistProcess: Process? = null
     @Volatile
@@ -122,8 +134,18 @@ class SoloistService : Service() {
         createNotificationChannel()
         wsClient = SoloistWebSocketClient(serviceScope) { state ->
             ServiceStateHolder.updatePlayback(state)
+            if (state.hasTrack && state.trackUri.isNotBlank()) {
+                lastKnownPlayback = state
+            }
             if (state.wsConnected && state.loggedIn && state.volume in 0..100) {
                 app.preferences.setLastVolume(state.volume)
+            }
+            if (state.wsConnected && state.loggedIn && pendingResume != null && resumeJob?.isActive != true) {
+                val snap = pendingResume
+                pendingResume = null
+                if (snap != null) {
+                    resumeJob = serviceScope.launch { resumeAfterRestart(snap) }
+                }
             }
             updateNotification(state, ServiceStateHolder.snapshot.value)
         }
@@ -136,6 +158,9 @@ class SoloistService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 manualStop = true
+                pendingResume = null
+                lastKnownPlayback = PlaybackUiState()
+                resumeJob?.cancel()
                 wsWatcherJob?.cancel()
                 supervisorJob?.cancel()
                 wsClient.disconnect()
@@ -244,6 +269,23 @@ class SoloistService : Service() {
     }
 
     private fun restartSupervisor() {
+        if (pendingResume == null) {
+            val cur = ServiceStateHolder.playback.value.takeIf { it.hasTrack && it.trackUri.isNotBlank() }
+                ?: lastKnownPlayback.takeIf { it.hasTrack && it.trackUri.isNotBlank() }
+            if (cur != null) {
+                val pos = cur.currentPositionMs()
+                pendingResume = PendingResumeSnapshot(
+                    trackUri = cur.trackUri,
+                    positionMs = pos,
+                    wasPlaying = cur.isPlaying,
+                )
+                LogStore.info(
+                    "Supervisor",
+                    "Guardando estado para retomar tras reinicio: \"${cur.title}\" @ ${pos / 1000}s (playing=${cur.isPlaying})",
+                )
+            }
+        }
+        resumeJob?.cancel()
         supervisorJob?.cancel()
         wsWatcherJob?.cancel()
         wsClient.disconnect()
@@ -569,6 +611,57 @@ class SoloistService : Service() {
         }
     }
 
+    private suspend fun resumeAfterRestart(snap: PendingResumeSnapshot) {
+        if (System.currentTimeMillis() - snap.capturedAtMs > 45_000L) return
+        LogStore.info(
+            "Supervisor",
+            "Retomando reproducción tras reinicio: ${snap.trackUri} @ ${snap.positionMs / 1000}s (playing=${snap.wasPlaying})",
+        )
+        delay(450L)
+        wsClient.activate()
+        wsClient.requestState()
+
+        repeat(14) {
+            if (ServiceStateHolder.playback.value.trackUri.isNotBlank()) return@repeat
+            delay(150L)
+        }
+
+        val live = ServiceStateHolder.playback.value
+        if (live.trackUri == snap.trackUri) {
+            if (snap.wasPlaying) {
+                if (!live.isPlaying) wsClient.play()
+                delay(450L)
+                if (snap.positionMs > 1500L &&
+                    kotlin.math.abs(ServiceStateHolder.playback.value.currentPositionMs() - snap.positionMs) > 2500L
+                ) {
+                    wsClient.seek(snap.positionMs)
+                }
+            } else {
+                if (snap.positionMs > 1500L) {
+                    wsClient.seek(snap.positionMs)
+                }
+                if (ServiceStateHolder.playback.value.isPlaying) {
+                    delay(200L)
+                    wsClient.pause()
+                }
+            }
+        } else {
+            wsClient.playUri(snap.trackUri)
+            repeat(16) {
+                if (ServiceStateHolder.playback.value.trackUri == snap.trackUri) return@repeat
+                delay(150L)
+            }
+            delay(300L)
+            if (snap.positionMs > 1500L) {
+                wsClient.seek(snap.positionMs)
+            }
+            if (!snap.wasPlaying) {
+                delay(250L)
+                wsClient.pause()
+            }
+        }
+    }
+
     private fun stopSoloistProcess() {
         val proc = soloistProcess ?: return
         soloistProcess = null
@@ -689,6 +782,7 @@ class SoloistService : Service() {
 
     override fun onDestroy() {
         manualStop = true
+        resumeJob?.cancel()
         wsWatcherJob?.cancel()
         supervisorJob?.cancel()
         wsClient.disconnect()

@@ -725,6 +725,7 @@ private fun StepAlwaysOn(
     }
 }
 
+@Composable
 private fun StepConnectGuide(deviceName: String) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Icon(

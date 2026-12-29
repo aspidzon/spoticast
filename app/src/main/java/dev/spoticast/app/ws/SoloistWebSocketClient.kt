@@ -256,6 +256,15 @@ class SoloistWebSocketClient(
         sendRaw(SoloistProtocolParser.buildCommand("play"))
     }
 
+    fun playUri(uri: String) {
+        if (uri.isBlank()) return
+        sendRaw(SoloistProtocolParser.buildCommand("play") { put("uri", uri) })
+    }
+
+    fun activate() {
+        sendRaw(SoloistProtocolParser.buildCommand("activate"))
+    }
+
     fun pause() {
         sendRaw(SoloistProtocolParser.buildCommand("pause"))
     }
