@@ -1,0 +1,551 @@
+package dev.spoticast.app.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.media.app.NotificationCompat.MediaStyle
+import dev.spoticast.app.MainActivity
+import dev.spoticast.app.R
+import dev.spoticast.app.SpoticastApp
+import dev.spoticast.app.bridge.AudioBridgeServer
+import dev.spoticast.app.bridge.DnsBridgeServer
+import dev.spoticast.app.runtime.LogStore
+import dev.spoticast.app.ws.PlaybackUiState
+import dev.spoticast.app.ws.SoloistWebSocketClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import kotlin.math.min
+
+enum class ServiceStatus {
+    STOPPED,
+    STARTING,
+    RUNNING,
+    RESTARTING,
+    EXPIRED, // Exit code 10: 90-day build lifetime reached
+    ERROR,
+}
+
+data class ServiceSnapshot(
+    val status: ServiceStatus = ServiceStatus.STOPPED,
+    val statusMessage: String = "Detenido",
+    val wsPort: Int? = null,
+    val lastExitCode: Int? = null,
+    val restartAttempts: Int = 0,
+)
+
+object ServiceStateHolder {
+    private val _snapshot = MutableStateFlow(ServiceSnapshot())
+    val snapshot: StateFlow<ServiceSnapshot> = _snapshot.asStateFlow()
+
+    private val _playback = MutableStateFlow(PlaybackUiState())
+    val playback: StateFlow<PlaybackUiState> = _playback.asStateFlow()
+
+    @Volatile
+    internal var commandClient: SoloistWebSocketClient? = null
+
+    fun updateSnapshot(transform: (ServiceSnapshot) -> ServiceSnapshot) {
+        _snapshot.value = transform(_snapshot.value)
+    }
+
+    fun updatePlayback(state: PlaybackUiState) {
+        _playback.value = state
+    }
+
+    fun resetPlayback() {
+        _playback.value = PlaybackUiState()
+    }
+}
+
+class SoloistService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
+
+    private var audioBridge: AudioBridgeServer? = null
+    private var dnsBridge: DnsBridgeServer? = null
+    private lateinit var wsClient: SoloistWebSocketClient
+
+    private var supervisorJob: Job? = null
+    private var wsWatcherJob: Job? = null
+    @Volatile
+    private var soloistProcess: Process? = null
+    @Volatile
+    private var manualStop = false
+
+    private val app get() = application as SpoticastApp
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        wsClient = SoloistWebSocketClient(serviceScope) { state ->
+            ServiceStateHolder.updatePlayback(state)
+            updateNotification(state, ServiceStateHolder.snapshot.value)
+        }
+        ServiceStateHolder.commandClient = wsClient
+        acquireLocks()
+        startBridges()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                manualStop = true
+                stopSoloistProcess()
+                ServiceStateHolder.updateSnapshot {
+                    ServiceSnapshot(ServiceStatus.STOPPED, "Detenido por el usuario")
+                }
+                ServiceStateHolder.resetPlayback()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            ACTION_PLAY_PAUSE -> {
+                wsClient.togglePlayPause()
+                return START_STICKY
+            }
+
+            ACTION_NEXT -> {
+                wsClient.skipNext()
+                return START_STICKY
+            }
+
+            ACTION_PREV -> {
+                wsClient.skipPrevious()
+                return START_STICKY
+            }
+
+            ACTION_RESTART -> {
+                manualStop = false
+                startForegroundCompat(buildNotification(ServiceStateHolder.playback.value, ServiceStateHolder.snapshot.value))
+                restartSupervisor()
+                return START_STICKY
+            }
+
+            else -> {
+                manualStop = false
+                startForegroundCompat(buildNotification(ServiceStateHolder.playback.value, ServiceStateHolder.snapshot.value))
+                if (supervisorJob?.isActive != true) {
+                    restartSupervisor()
+                }
+                return START_STICKY
+            }
+        }
+    }
+
+    private fun startForegroundCompat(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun acquireLocks() {
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spoticast:soloist_wakelock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.onFailure { LogStore.warn("Service", "No se pudo adquirir WakeLock: ${it.message}") }
+
+        runCatching {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, "spoticast:soloist_wifilock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            multicastLock = wm.createMulticastLock("spoticast:mdns").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.onFailure { LogStore.warn("Service", "No se pudo adquirir Wifi/MulticastLock: ${it.message}") }
+    }
+
+    private fun releaseLocks() {
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+        runCatching { if (multicastLock?.isHeld == true) multicastLock?.release() }
+    }
+
+    private fun startBridges() {
+        audioBridge = AudioBridgeServer().also { it.start() }
+        dnsBridge = DnsBridgeServer().also { it.start() }
+    }
+
+    private fun restartSupervisor() {
+        supervisorJob?.cancel()
+        wsWatcherJob?.cancel()
+        wsClient.disconnect()
+        stopSoloistProcess()
+
+        supervisorJob = serviceScope.launch {
+            var backoffMs = 2_000L
+            var attempts = 0
+
+            while (isActive && !manualStop) {
+                val settings = app.preferences.settings.value
+                val apiKey = app.preferences.getApiKey()
+                val runtime = app.runtimeManager
+
+                if (apiKey.isNullOrBlank()) {
+                    setStatus(ServiceStatus.ERROR, "Falta la API key de Spotify Soloist")
+                    LogStore.error("Supervisor", "No hay API key configurada.")
+                    break
+                }
+                if (!runtime.isSoloistInstalled()) {
+                    setStatus(ServiceStatus.ERROR, "Binario de Soloist no instalado")
+                    LogStore.error("Supervisor", "Binario de Soloist no encontrado en filesDir.")
+                    break
+                }
+                if (!runtime.isRuntimePackaged()) {
+                    setStatus(ServiceStatus.ERROR, "Runtime glibc no empaquetado en este APK")
+                    LogStore.error("Supervisor", "Faltan librerías en nativeLibraryDir (${runtime.nativeLibDir})")
+                    break
+                }
+
+                val env = try {
+                    runtime.prepareEnvironment()
+                } catch (e: Exception) {
+                    setStatus(ServiceStatus.ERROR, "Error preparando entorno: ${e.message}")
+                    LogStore.error("Supervisor", "prepareEnvironment falló: ${e.message}")
+                    break
+                }
+
+                // Clear stale ws discovery files before launching
+                runCatching { runtime.wsAddrFile.delete() }
+                runCatching { runtime.wsPortFile.delete() }
+
+                val audioPort = audioBridge?.port ?: -1
+                val dnsPort = dnsBridge?.port ?: -1
+                val deviceName = settings.deviceName
+
+                setStatus(
+                    if (attempts == 0) ServiceStatus.STARTING else ServiceStatus.RESTARTING,
+                    if (attempts == 0) "Iniciando \"$deviceName\"..." else "Reiniciando (intento $attempts)...",
+                    attempts = attempts,
+                )
+
+                val cmd = listOf(
+                    env.linkerFile.absolutePath,
+                    "--inhibit-cache",
+                    "--library-path",
+                    env.libraryPathDir.absolutePath,
+                    env.soloistBinary.absolutePath,
+                    "--device-name", deviceName,
+                    "--api-key", apiKey,
+                    "--data-dir", env.dataDir.absolutePath,
+                    "--cache-dir", env.cacheDir.absolutePath,
+                    "--ws", "127.0.0.1:0",
+                    "--integrator-name", "spoticast-android",
+                    "--verbose",
+                )
+
+                val pb = ProcessBuilder(cmd)
+                pb.directory(env.dataDir)
+                val procEnv = pb.environment()
+                procEnv["LD_PRELOAD"] = env.compatShimFile.absolutePath
+                procEnv["GLIBC_TUNABLES"] = "glibc.pthread.rseq=0"
+                procEnv["SPOTICAST_AUDIO_PORT"] = audioPort.toString()
+                procEnv["SPOTICAST_DNS_PORT"] = dnsPort.toString()
+                procEnv["SPOTIFY_SSL_CERT_FILE"] = env.caCertFile.absolutePath
+                procEnv["SSL_CERT_FILE"] = env.caCertFile.absolutePath
+                procEnv["HOME"] = env.dataDir.absolutePath
+                procEnv["TMPDIR"] = env.cacheDir.absolutePath
+                procEnv["XDG_DATA_HOME"] = env.dataDir.absolutePath
+                procEnv["XDG_CACHE_HOME"] = env.cacheDir.absolutePath
+
+                LogStore.info(
+                    "Supervisor",
+                    "Lanzando Soloist (${runtime.detectedAbi.soloistLabel}) · audioPort=$audioPort · dnsPort=$dnsPort · name=\"$deviceName\"",
+                )
+
+                val startedAtMs = System.currentTimeMillis()
+                val process = try {
+                    pb.start()
+                } catch (e: Exception) {
+                    LogStore.error("Supervisor", "No se pudo lanzar el proceso: ${e.message}")
+                    setStatus(ServiceStatus.ERROR, "Error al iniciar Soloist: ${e.message}")
+                    attempts++
+                    delay(backoffMs)
+                    backoffMs = min(backoffMs * 2, 30_000L)
+                    continue
+                }
+
+                soloistProcess = process
+                setStatus(ServiceStatus.RUNNING, "Activo como \"$deviceName\"", attempts = attempts)
+
+                // Stream stdout & stderr into LogStore
+                val outJob = launch {
+                    runCatching {
+                        BufferedReader(InputStreamReader(process.inputStream)).useLines { seq ->
+                            seq.forEach { LogStore.process("I", it) }
+                        }
+                    }
+                }
+                val errJob = launch {
+                    runCatching {
+                        BufferedReader(InputStreamReader(process.errorStream)).useLines { seq ->
+                            seq.forEach { LogStore.process("W", it) }
+                        }
+                    }
+                }
+
+                // Watch ws.port and attach local WebSocket client
+                wsWatcherJob?.cancel()
+                wsWatcherJob = launch {
+                    while (isActive && process.isAlive) {
+                        val port = runCatching {
+                            runtime.wsPortFile.takeIf { it.exists() }?.readText()?.trim()?.toIntOrNull()
+                        }.getOrNull()
+                        val addr = runCatching {
+                            runtime.wsAddrFile.takeIf { it.exists() }?.readText()?.trim()
+                                ?.takeIf { it.isNotBlank() } ?: "127.0.0.1"
+                        }.getOrDefault("127.0.0.1")
+
+                        if (port != null && port in 1..65535) {
+                            ServiceStateHolder.updateSnapshot { it.copy(wsPort = port) }
+                            wsClient.connect(addr, port)
+                            break
+                        }
+                        delay(350L)
+                    }
+                }
+
+                val exitCode = try {
+                    process.waitFor()
+                } catch (_: InterruptedException) {
+                    stopSoloistProcess()
+                    break
+                } finally {
+                    soloistProcess = null
+                    outJob.cancel()
+                    errJob.cancel()
+                    wsWatcherJob?.cancel()
+                    wsClient.disconnect()
+                }
+
+                if (manualStop) break
+
+                val uptimeMs = System.currentTimeMillis() - startedAtMs
+                LogStore.warn("Supervisor", "Soloist terminó con exit code $exitCode (uptime=${uptimeMs / 1000}s)")
+
+                if (exitCode == EXIT_CODE_EXPIRED) {
+                    setStatus(
+                        ServiceStatus.EXPIRED,
+                        "Build de Soloist expirado (90 días). Actualízalo desde la app.",
+                        exitCode = exitCode,
+                    )
+                    LogStore.error("Supervisor", "Exit code 10 detectado: el binario de Spotify Soloist expiró.")
+                    break
+                }
+
+                attempts = if (uptimeMs > 30_000L) {
+                    backoffMs = 2_000L
+                    1
+                } else {
+                    attempts + 1
+                }
+
+                setStatus(
+                    ServiceStatus.RESTARTING,
+                    "Proceso cerrado (código $exitCode). Reintentando en ${backoffMs / 1000}s...",
+                    exitCode = exitCode,
+                    attempts = attempts,
+                )
+                delay(backoffMs)
+                backoffMs = min(backoffMs * 2, 30_000L)
+            }
+        }
+    }
+
+    private fun setStatus(
+        status: ServiceStatus,
+        message: String,
+        exitCode: Int? = null,
+        attempts: Int = ServiceStateHolder.snapshot.value.restartAttempts,
+    ) {
+        val next = ServiceSnapshot(
+            status = status,
+            statusMessage = message,
+            wsPort = if (status == ServiceStatus.RUNNING) ServiceStateHolder.snapshot.value.wsPort else null,
+            lastExitCode = exitCode ?: ServiceStateHolder.snapshot.value.lastExitCode,
+            restartAttempts = attempts,
+        )
+        ServiceStateHolder.updateSnapshot { next }
+        updateNotification(ServiceStateHolder.playback.value, next)
+    }
+
+    private fun stopSoloistProcess() {
+        val proc = soloistProcess ?: return
+        soloistProcess = null
+        runCatching { proc.destroy() }
+        runCatching {
+            if (!proc.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                proc.destroyForcibly()
+            }
+        }
+    }
+
+    private fun createNotificationChannel() {
+        val nm = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notification_channel_name),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = getString(R.string.notification_channel_desc)
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(playback: PlaybackUiState, snap: ServiceSnapshot): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val title = when {
+            snap.status == ServiceStatus.EXPIRED -> "Soloist expirado (código 10)"
+            playback.hasTrack -> playback.title
+            else -> app.preferences.settings.value.deviceName
+        }
+
+        val subtitle = when {
+            snap.status == ServiceStatus.EXPIRED -> "Abre Spoticast para descargar la nueva versión"
+            playback.hasTrack -> listOf(playback.artist, playback.album).filter { it.isNotBlank() }.joinToString(" · ")
+            snap.status == ServiceStatus.RUNNING -> "Listo en Spotify Connect"
+            else -> snap.statusMessage
+        }
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_spoticast)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+
+        if (playback.hasTrack && snap.status == ServiceStatus.RUNNING) {
+            builder.addAction(
+                android.R.drawable.ic_media_previous,
+                "Anterior",
+                serviceActionIntent(ACTION_PREV, 1),
+            )
+            builder.addAction(
+                if (playback.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                if (playback.isPlaying) "Pausar" else "Reproducir",
+                serviceActionIntent(ACTION_PLAY_PAUSE, 2),
+            )
+            builder.addAction(
+                android.R.drawable.ic_media_next,
+                "Siguiente",
+                serviceActionIntent(ACTION_NEXT, 3),
+            )
+            builder.setStyle(MediaStyle().setShowActionsInCompactView(0, 1, 2))
+        }
+
+        return builder.build()
+    }
+
+    private fun updateNotification(playback: PlaybackUiState, snap: ServiceSnapshot) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIFICATION_ID, buildNotification(playback, snap))
+    }
+
+    private fun serviceActionIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, SoloistService::class.java).apply { this.action = action }
+        return PendingIntent.getService(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        manualStop = true
+        wsWatcherJob?.cancel()
+        supervisorJob?.cancel()
+        wsClient.disconnect()
+        ServiceStateHolder.commandClient = null
+        stopSoloistProcess()
+        audioBridge?.close()
+        dnsBridge?.close()
+        releaseLocks()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val CHANNEL_ID = "spoticast_playback"
+        const val NOTIFICATION_ID = 1001
+        const val EXIT_CODE_EXPIRED = 10
+
+        const val ACTION_START = "dev.spoticast.app.action.START"
+        const val ACTION_STOP = "dev.spoticast.app.action.STOP"
+        const val ACTION_RESTART = "dev.spoticast.app.action.RESTART"
+        const val ACTION_PLAY_PAUSE = "dev.spoticast.app.action.PLAY_PAUSE"
+        const val ACTION_NEXT = "dev.spoticast.app.action.NEXT"
+        const val ACTION_PREV = "dev.spoticast.app.action.PREV"
+
+        fun start(context: Context) {
+            val intent = Intent(context, SoloistService::class.java).apply { action = ACTION_START }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun restart(context: Context) {
+            val intent = Intent(context, SoloistService::class.java).apply { action = ACTION_RESTART }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            val intent = Intent(context, SoloistService::class.java).apply { action = ACTION_STOP }
+            context.startService(intent)
+        }
+    }
+}

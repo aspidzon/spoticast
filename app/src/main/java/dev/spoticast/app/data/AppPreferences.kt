@@ -1,0 +1,177 @@
+package dev.spoticast.app.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Build
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import dev.spoticast.app.runtime.LogStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+
+data class AppSettings(
+    val onboardingCompleted: Boolean = false,
+    val termsAccepted: Boolean = false,
+    val deviceName: String = defaultDeviceName(),
+    val startOnBoot: Boolean = true,
+    val keepScreenOn: Boolean = false,
+    val fullscreenImmersive: Boolean = true,
+    val screensaverEnabled: Boolean = true,
+    val screensaverTimeoutSec: Int = 30,
+    val oledBlackScreensaver: Boolean = true,
+    val installedSoloistVersion: String? = null,
+    val installedSoloistAbi: String? = null,
+    val hasApiKey: Boolean = false,
+) {
+    companion object {
+        fun defaultDeviceName(): String {
+            val model = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
+            return "Spoticast · $model"
+        }
+    }
+}
+
+class AppPreferences(private val context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val securePrefs: SharedPreferences by lazy { createEncryptedPrefs() }
+
+    private val _settings = MutableStateFlow(readSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private fun createEncryptedPrefs(): SharedPreferences {
+        return try {
+            buildEncryptedPrefs()
+        } catch (e: Throwable) {
+            // Recover cleanly if Android Keystore key was invalidated (e.g. backup restore)
+            LogStore.warn("Prefs", "EncryptedSharedPreferences corrupto, reiniciando: ${e.message}")
+            runCatching {
+                val file = File(context.applicationInfo.dataDir, "shared_prefs/$SECURE_PREFS_NAME.xml")
+                if (file.exists()) file.delete()
+            }
+            buildEncryptedPrefs()
+        }
+    }
+
+    private fun buildEncryptedPrefs(): SharedPreferences {
+        val masterKey = MasterKey.Builder(context)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        return EncryptedSharedPreferences.create(
+            context,
+            SECURE_PREFS_NAME,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+        )
+    }
+
+    private fun readSettings(): AppSettings {
+        val apiKey = runCatching { securePrefs.getString(KEY_API_KEY, null) }.getOrNull()
+        return AppSettings(
+            onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_DONE, false),
+            termsAccepted = prefs.getBoolean(KEY_TERMS_ACCEPTED, false),
+            deviceName = prefs.getString(KEY_DEVICE_NAME, null)
+                ?.takeIf { it.isNotBlank() } ?: AppSettings.defaultDeviceName(),
+            startOnBoot = prefs.getBoolean(KEY_START_ON_BOOT, true),
+            keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, false),
+            fullscreenImmersive = prefs.getBoolean(KEY_FULLSCREEN, true),
+            screensaverEnabled = prefs.getBoolean(KEY_SCREENSAVER_ENABLED, true),
+            screensaverTimeoutSec = prefs.getInt(KEY_SCREENSAVER_TIMEOUT, 30),
+            oledBlackScreensaver = prefs.getBoolean(KEY_OLED_BLACK, true),
+            installedSoloistVersion = prefs.getString(KEY_SOLOIST_VERSION, null),
+            installedSoloistAbi = prefs.getString(KEY_SOLOIST_ABI, null),
+            hasApiKey = !apiKey.isNullOrBlank(),
+        )
+    }
+
+    private fun refresh() {
+        _settings.value = readSettings()
+    }
+
+    fun getApiKey(): String? = runCatching {
+        securePrefs.getString(KEY_API_KEY, null)?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    fun saveApiKey(rawKey: String) {
+        val trimmed = rawKey.trim()
+        securePrefs.edit().putString(KEY_API_KEY, trimmed).apply()
+        refresh()
+    }
+
+    fun setTermsAccepted(accepted: Boolean) {
+        prefs.edit().putBoolean(KEY_TERMS_ACCEPTED, accepted).apply()
+        refresh()
+    }
+
+    fun setDeviceName(name: String) {
+        val cleaned = name.trim().ifEmpty { AppSettings.defaultDeviceName() }
+        prefs.edit().putString(KEY_DEVICE_NAME, cleaned).apply()
+        refresh()
+    }
+
+    fun setOnboardingCompleted(completed: Boolean) {
+        prefs.edit().putBoolean(KEY_ONBOARDING_DONE, completed).apply()
+        refresh()
+    }
+
+    fun setStartOnBoot(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_START_ON_BOOT, enabled).apply()
+        refresh()
+    }
+
+    fun setKeepScreenOn(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_KEEP_SCREEN_ON, enabled).apply()
+        refresh()
+    }
+
+    fun setFullscreenImmersive(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_FULLSCREEN, enabled).apply()
+        refresh()
+    }
+
+    fun setScreensaverEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SCREENSAVER_ENABLED, enabled).apply()
+        refresh()
+    }
+
+    fun setScreensaverTimeoutSec(seconds: Int) {
+        prefs.edit().putInt(KEY_SCREENSAVER_TIMEOUT, seconds.coerceAtLeast(0)).apply()
+        refresh()
+    }
+
+    fun setOledBlackScreensaver(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_OLED_BLACK, enabled).apply()
+        refresh()
+    }
+
+    fun setInstalledSoloistInfo(version: String?, abi: String?) {
+        prefs.edit()
+            .putString(KEY_SOLOIST_VERSION, version)
+            .putString(KEY_SOLOIST_ABI, abi)
+            .apply()
+        refresh()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "spoticast_settings"
+        private const val SECURE_PREFS_NAME = "spoticast_secure_prefs"
+
+        private const val KEY_API_KEY = "soloist_api_key"
+        private const val KEY_ONBOARDING_DONE = "onboarding_completed"
+        private const val KEY_TERMS_ACCEPTED = "terms_accepted"
+        private const val KEY_DEVICE_NAME = "device_name"
+        private const val KEY_START_ON_BOOT = "start_on_boot"
+        private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+        private const val KEY_FULLSCREEN = "fullscreen_immersive"
+        private const val KEY_SCREENSAVER_ENABLED = "screensaver_enabled"
+        private const val KEY_SCREENSAVER_TIMEOUT = "screensaver_timeout_sec"
+        private const val KEY_OLED_BLACK = "oled_black_screensaver"
+        private const val KEY_SOLOIST_VERSION = "installed_soloist_version"
+        private const val KEY_SOLOIST_ABI = "installed_soloist_abi"
+    }
+}

@@ -1,0 +1,24 @@
+local.properties
+build/
+.gradle/
+.idea/
+*.iml
+*.apk
+*.aab
+*.jks
+*.keystore
+*.log
+*.html
+captures/
+.DS_Store
+
+# Generated native runtime binaries (rebuilt via scripts/build_runtime.sh or CI)
+app/src/main/jniLibs/
+
+# Never commit Spotify Soloist binaries, archives, or API keys
+/soloist
+/soloist.exe
+soloist_release_*
+*.tar.gz
+*.spak
+.env

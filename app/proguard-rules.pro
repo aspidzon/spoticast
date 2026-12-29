@@ -1,0 +1,2 @@
+-keep class dev.spoticast.app.ws.** { *; }
+-dontwarn org.apache.commons.compress.**
