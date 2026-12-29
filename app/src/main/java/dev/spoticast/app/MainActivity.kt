@@ -32,6 +32,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import dev.spoticast.app.service.ServiceStateHolder
 import dev.spoticast.app.service.ServiceStatus
 import dev.spoticast.app.service.SoloistService
+import dev.spoticast.app.ui.components.CameraConnectWaveOverlay
 import dev.spoticast.app.ui.nowplaying.NowPlayingScreen
 import dev.spoticast.app.ui.onboarding.OnboardingScreen
 import dev.spoticast.app.ui.screensaver.ScreensaverOverlay
@@ -68,6 +69,7 @@ class MainActivity : ComponentActivity() {
                 val settings by app.preferences.settings.collectAsState()
                 val serviceSnapshot by ServiceStateHolder.snapshot.collectAsState()
                 val playback by ServiceStateHolder.playback.collectAsState()
+                val connectPulse by ServiceStateHolder.connectPulse.collectAsState()
 
                 val baseContext = this@MainActivity
                 val localizedContext = remember(settings.appLanguage) {
@@ -85,6 +87,19 @@ class MainActivity : ComponentActivity() {
                     var screensaverVisible by remember { mutableStateOf(false) }
                     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
                     var autoTriggerUpdate by remember { mutableStateOf(false) }
+                    var lastHandledConnectPulse by remember { mutableLongStateOf(connectPulse) }
+                    var waveTriggerNonce by remember { mutableLongStateOf(0L) }
+
+                    // Wake screen state and launch AirDrop/NameDrop-style wave from camera punch-hole
+                    // whenever a new Spotify Connect session starts on this receiver.
+                    LaunchedEffect(connectPulse) {
+                        if (connectPulse > lastHandledConnectPulse) {
+                            lastHandledConnectPulse = connectPulse
+                            screensaverVisible = false
+                            lastInteractionMs = System.currentTimeMillis()
+                            waveTriggerNonce++
+                        }
+                    }
 
                     // Reactively apply KEEP_SCREEN_ON flag
                     LaunchedEffect(settings.keepScreenOn) {
@@ -216,6 +231,9 @@ class MainActivity : ComponentActivity() {
                                     onUserInteraction = {
                                         lastInteractionMs = System.currentTimeMillis()
                                     },
+                                    onPreviewConnectWave = {
+                                        waveTriggerNonce++
+                                    },
                                 )
 
                                 AnimatedVisibility(
@@ -249,6 +267,9 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
+
+                        // Full-screen additive light wave anchored to the physical camera cutout
+                        CameraConnectWaveOverlay(triggerNonce = waveTriggerNonce)
                     }
                 }
             }

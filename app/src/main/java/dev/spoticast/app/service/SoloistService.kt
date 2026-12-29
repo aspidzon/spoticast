@@ -80,8 +80,18 @@ object ServiceStateHolder {
     private val _playback = MutableStateFlow(PlaybackUiState())
     val playback: StateFlow<PlaybackUiState> = _playback.asStateFlow()
 
+    private val _connectPulse = MutableStateFlow(0L)
+    val connectPulse: StateFlow<Long> = _connectPulse.asStateFlow()
+
     @Volatile
     internal var commandClient: SoloistWebSocketClient? = null
+
+    fun triggerConnectPulse() {
+        val now = System.currentTimeMillis()
+        if (now - _connectPulse.value > 2_500L) {
+            _connectPulse.value = now
+        }
+    }
 
     fun updateSnapshot(transform: (ServiceSnapshot) -> ServiceSnapshot) {
         _snapshot.value = transform(_snapshot.value)
@@ -123,6 +133,10 @@ class SoloistService : Service() {
     @Volatile
     private var pendingResume: PendingResumeSnapshot? = null
     @Volatile
+    private var observedInactiveWhileConnected = false
+    @Volatile
+    private var wasActiveConnectDevice = false
+    @Volatile
     private var soloistProcess: Process? = null
     @Volatile
     private var manualStop = false
@@ -134,6 +148,22 @@ class SoloistService : Service() {
         createNotificationChannel()
         wsClient = SoloistWebSocketClient(serviceScope) { state ->
             ServiceStateHolder.updatePlayback(state)
+            if (state.wsConnected) {
+                if (!state.isActiveDevice) {
+                    observedInactiveWhileConnected = true
+                    wasActiveConnectDevice = false
+                } else if (!wasActiveConnectDevice) {
+                    wasActiveConnectDevice = true
+                    if (observedInactiveWhileConnected &&
+                        pendingResume == null &&
+                        resumeJob?.isActive != true
+                    ) {
+                        LogStore.info("Connect", "Nueva conexión de Spotify Connect detectada")
+                        ServiceStateHolder.triggerConnectPulse()
+                    }
+                    observedInactiveWhileConnected = false
+                }
+            }
             if (state.hasTrack && state.trackUri.isNotBlank()) {
                 lastKnownPlayback = state
             }
@@ -159,6 +189,8 @@ class SoloistService : Service() {
             ACTION_STOP -> {
                 manualStop = true
                 pendingResume = null
+                observedInactiveWhileConnected = false
+                wasActiveConnectDevice = false
                 lastKnownPlayback = PlaybackUiState()
                 resumeJob?.cancel()
                 wsWatcherJob?.cancel()

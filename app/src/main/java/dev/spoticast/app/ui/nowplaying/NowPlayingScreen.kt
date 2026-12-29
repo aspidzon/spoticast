@@ -162,6 +162,7 @@ fun NowPlayingScreen(
     onOpenSettings: () -> Unit,
     onUpdateExpiredBinary: () -> Unit,
     onUserInteraction: () -> Unit,
+    onPreviewConnectWave: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -312,7 +313,10 @@ fun NowPlayingScreen(
                         .weight(1f, fill = false)
                         .clip(CircleShape)
                         .combinedClickable(
-                            onClick = { onUserInteraction() },
+                            onClick = {
+                                onUserInteraction()
+                                onPreviewConnectWave()
+                            },
                             onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onUserInteraction()
