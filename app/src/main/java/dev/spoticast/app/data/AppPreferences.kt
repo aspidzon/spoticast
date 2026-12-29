@@ -3,6 +3,7 @@ package dev.spoticast.app.data
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import android.provider.Settings
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import dev.spoticast.app.runtime.LogStore
@@ -28,12 +29,28 @@ data class AppSettings(
     val appLanguage: String = "system", // system | es | en
     val installedSoloistVersion: String? = null,
     val installedSoloistAbi: String? = null,
+    val installedSoloistFingerprint: String? = null,
     val hasApiKey: Boolean = false,
 ) {
     companion object {
-        fun defaultDeviceName(): String {
-            val model = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
-            return "Spoticast · $model"
+        fun defaultDeviceName(context: Context? = null): String {
+            val friendly = if (context != null) {
+                readUserDeviceName(context)
+            } else {
+                null
+            }
+            val label = friendly ?: Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
+            return "Spoticast · $label"
+        }
+
+        private fun readUserDeviceName(context: Context): String? {
+            val resolver = context.contentResolver
+            val candidates = listOf(
+                runCatching { Settings.Global.getString(resolver, Settings.Global.DEVICE_NAME) }.getOrNull(),
+                runCatching { Settings.System.getString(resolver, "device_name") }.getOrNull(),
+                runCatching { Settings.Secure.getString(resolver, "bluetooth_name") }.getOrNull(),
+            )
+            return candidates.firstOrNull { !it.isNullOrBlank() }?.trim()
         }
     }
 }
@@ -81,7 +98,7 @@ class AppPreferences(private val context: Context) {
             onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_DONE, false),
             termsAccepted = prefs.getBoolean(KEY_TERMS_ACCEPTED, false),
             deviceName = prefs.getString(KEY_DEVICE_NAME, null)
-                ?.takeIf { it.isNotBlank() } ?: AppSettings.defaultDeviceName(),
+                ?.takeIf { it.isNotBlank() } ?: AppSettings.defaultDeviceName(context),
             startOnBoot = prefs.getBoolean(KEY_START_ON_BOOT, true),
             keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, false),
             fullscreenImmersive = prefs.getBoolean(KEY_FULLSCREEN, true),
@@ -98,6 +115,7 @@ class AppPreferences(private val context: Context) {
                 ?.takeIf { it in VALID_LANGUAGES } ?: "system",
             installedSoloistVersion = prefs.getString(KEY_SOLOIST_VERSION, null),
             installedSoloistAbi = prefs.getString(KEY_SOLOIST_ABI, null),
+            installedSoloistFingerprint = prefs.getString(KEY_SOLOIST_FINGERPRINT, null),
             hasApiKey = !apiKey.isNullOrBlank(),
         )
     }
@@ -122,7 +140,7 @@ class AppPreferences(private val context: Context) {
     }
 
     fun setDeviceName(name: String) {
-        val cleaned = name.trim().ifEmpty { AppSettings.defaultDeviceName() }
+        val cleaned = name.trim().ifEmpty { AppSettings.defaultDeviceName(context) }
         prefs.edit().putString(KEY_DEVICE_NAME, cleaned).apply()
         refresh()
     }
@@ -192,10 +210,13 @@ class AppPreferences(private val context: Context) {
         refresh()
     }
 
-    fun setInstalledSoloistInfo(version: String?, abi: String?) {
+    fun setInstalledSoloistInfo(version: String?, abi: String?, fingerprint: String? = null) {
         prefs.edit()
             .putString(KEY_SOLOIST_VERSION, version)
             .putString(KEY_SOLOIST_ABI, abi)
+            .apply {
+                if (fingerprint != null) putString(KEY_SOLOIST_FINGERPRINT, fingerprint)
+            }
             .apply()
         refresh()
     }
@@ -221,6 +242,7 @@ class AppPreferences(private val context: Context) {
         private const val KEY_APP_LANGUAGE = "app_language"
         private const val KEY_SOLOIST_VERSION = "installed_soloist_version"
         private const val KEY_SOLOIST_ABI = "installed_soloist_abi"
+        private const val KEY_SOLOIST_FINGERPRINT = "installed_soloist_fingerprint"
 
         private val VALID_NORM_MODES = setOf("auto", "off", "quiet", "normal", "loud")
         private val VALID_QUALITIES = setOf("auto", "low", "normal", "high", "very_high", "lossless")

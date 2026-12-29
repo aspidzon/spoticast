@@ -102,13 +102,15 @@ class MainActivity : ComponentActivity() {
 
                     // Auto-start foreground service once onboarding is done
                     LaunchedEffect(currentScreen) {
-                        if (currentScreen == AppScreen.NOW_PLAYING &&
-                            settings.onboardingCompleted &&
-                            settings.hasApiKey &&
-                            app.runtimeManager.isSoloistInstalled() &&
-                            serviceSnapshot.status == ServiceStatus.STOPPED
-                        ) {
-                            SoloistService.start(this@MainActivity)
+                        if (currentScreen == AppScreen.NOW_PLAYING) {
+                            lastInteractionMs = System.currentTimeMillis()
+                            if (settings.onboardingCompleted &&
+                                settings.hasApiKey &&
+                                app.runtimeManager.isSoloistInstalled() &&
+                                serviceSnapshot.status == ServiceStatus.STOPPED
+                            ) {
+                                SoloistService.start(this@MainActivity)
+                            }
                         }
                     }
 
@@ -160,6 +162,8 @@ class MainActivity : ComponentActivity() {
                                 OnboardingScreen(
                                     app = app,
                                     onCompleted = {
+                                        screensaverVisible = false
+                                        lastInteractionMs = System.currentTimeMillis()
                                         currentScreen = AppScreen.NOW_PLAYING
                                         SoloistService.start(this@MainActivity)
                                     },

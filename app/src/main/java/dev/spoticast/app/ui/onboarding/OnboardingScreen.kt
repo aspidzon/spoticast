@@ -13,6 +13,10 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,9 +45,12 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -60,6 +67,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -82,16 +91,20 @@ import androidx.compose.ui.unit.dp
 import dev.spoticast.app.R
 import dev.spoticast.app.SpoticastApp
 import dev.spoticast.app.runtime.DownloadResult
+import dev.spoticast.app.runtime.SoloistInspectResult
+import dev.spoticast.app.service.SoloistService
 import dev.spoticast.app.ui.components.SpotifyConnectGuideAnimation
 import dev.spoticast.app.ui.components.spoticastSafeArea
 import dev.spoticast.app.ui.theme.SpotifyGreen
 import dev.spoticast.app.ui.theme.SurfaceCard
+import dev.spoticast.app.ui.theme.TextPrimary
 import dev.spoticast.app.ui.theme.TextSecondary
 import dev.spoticast.app.ui.theme.VoidBlack
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val SOLOIST_DOCS_URL =
-    "https://developer.spotify.com/documentation/soloist/tutorials/getting-started"
+    "https://developer.spotify.com/dashboard/soloist"
 
 @Composable
 fun OnboardingScreen(
@@ -109,6 +122,8 @@ fun OnboardingScreen(
     var deviceName by remember { mutableStateOf(app.preferences.settings.value.deviceName) }
 
     var isDownloading by remember { mutableStateOf(false) }
+    var isCheckingExisting by remember { mutableStateOf(false) }
+    var didAutoInspect by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var downloadStatus by remember { mutableStateOf("") }
     var downloadError by remember { mutableStateOf<String?>(null) }
@@ -116,11 +131,72 @@ fun OnboardingScreen(
     var installedVersion by remember { mutableStateOf(app.preferences.settings.value.installedSoloistVersion) }
 
     var ignoringBattery by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
-    var notifGranted by remember { mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) }
+    var notifGranted by remember {
+        mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                ignoringBattery = isIgnoringBatteryOptimizations(context)
+                notifGranted = NotificationManagerCompat.from(context).areNotificationsEnabled()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(step) {
+        if (step == 2 && !didAutoInspect && !isDownloading) {
+            didAutoInspect = true
+            isCheckingExisting = true
+            downloadError = null
+            downloadStatus = context.getString(R.string.onboarding_dl_checking)
+            when (val inspect = app.downloader.inspectExisting(app.preferences.settings.value.installedSoloistFingerprint)) {
+                is SoloistInspectResult.AlreadyInstalled -> {
+                    binaryInstalled = true
+                    installedVersion = inspect.version
+                    app.preferences.setInstalledSoloistInfo(
+                        inspect.version,
+                        inspect.abi.androidAbi,
+                        inspect.fingerprint,
+                    )
+                    isCheckingExisting = false
+                }
+                is SoloistInspectResult.NeedsReinstall -> {
+                    binaryInstalled = false
+                    isCheckingExisting = false
+                    isDownloading = true
+                    downloadStatus = context.getString(R.string.onboarding_dl_cleaning)
+                    when (val result = app.downloader.downloadOfficial { frac, msg ->
+                        downloadProgress = frac
+                        downloadStatus = msg
+                    }) {
+                        is DownloadResult.Success -> {
+                            binaryInstalled = true
+                            installedVersion = result.version
+                            app.preferences.setInstalledSoloistInfo(
+                                result.version,
+                                result.abi.androidAbi,
+                                result.remoteFingerprint,
+                            )
+                        }
+                        is DownloadResult.Error -> downloadError = result.message
+                    }
+                    isDownloading = false
+                }
+                is SoloistInspectResult.NotInstalled -> {
+                    binaryInstalled = false
+                    isCheckingExisting = false
+                }
+            }
+        }
+    }
 
     val abi = remember { app.runtimeManager.detectedAbi }
 
-    BackHandler(enabled = step > 0 && !isDownloading) {
+    BackHandler(enabled = step > 0 && !isDownloading && !isCheckingExisting) {
         step--
     }
 
@@ -237,6 +313,7 @@ fun OnboardingScreen(
                         2 -> StepDownloadBinary(
                             abiLabel = abi.soloistLabel,
                             androidAbi = abi.androidAbi,
+                            isCheckingExisting = isCheckingExisting,
                             isDownloading = isDownloading,
                             progress = downloadProgress,
                             status = downloadStatus,
@@ -254,7 +331,11 @@ fun OnboardingScreen(
                                         is DownloadResult.Success -> {
                                             binaryInstalled = true
                                             installedVersion = result.version
-                                            app.preferences.setInstalledSoloistInfo(result.version, result.abi.androidAbi)
+                                            app.preferences.setInstalledSoloistInfo(
+                                                result.version,
+                                                result.abi.androidAbi,
+                                                result.remoteFingerprint,
+                                            )
                                         }
                                         is DownloadResult.Error -> downloadError = result.message
                                     }
@@ -271,22 +352,71 @@ fun OnboardingScreen(
                         3 -> StepAlwaysOn(
                             ignoringBattery = ignoringBattery,
                             onRequestBattery = {
-                                runCatching {
-                                    val intent = Intent(
-                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                        Uri.parse("package:${context.packageName}"),
-                                    )
-                                    context.startActivity(intent)
+                                if (!ignoringBattery) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                                Uri.parse("package:${context.packageName}"),
+                                            ),
+                                        )
+                                    }.onFailure {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                    Uri.parse("package:${context.packageName}"),
+                                                ),
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.parse("package:${context.packageName}"),
+                                            ),
+                                        )
+                                    }
                                 }
-                                ignoringBattery = isIgnoringBatteryOptimizations(context)
                             },
                             onRefreshBattery = {
-                                ignoringBattery = isIgnoringBatteryOptimizations(context)
+                                val updated = isIgnoringBatteryOptimizations(context)
+                                ignoringBattery = updated
+                                Toast.makeText(
+                                    context,
+                                    context.getString(
+                                        if (updated) R.string.onboarding_battery_toast_ok
+                                        else R.string.onboarding_battery_toast_warn,
+                                    ),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
                             },
                             notifGranted = notifGranted,
                             onRequestNotif = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                val newlyCreated = SoloistService.ensureNotificationChannel(context)
+                                if (newlyCreated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    scope.launch {
+                                        delay(500L)
+                                        notifGranted = NotificationManagerCompat.from(context).areNotificationsEnabled()
+                                    }
+                                } else {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                                        )
+                                    }.onFailure {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                    Uri.parse("package:${context.packageName}"),
+                                                ),
+                                            )
+                                        }
+                                    }
                                 }
                             },
                         )
@@ -314,7 +444,7 @@ fun OnboardingScreen(
                 val canProceed = when (step) {
                     0 -> termsAccepted && apiKey.trim().length >= 8
                     1 -> deviceName.trim().isNotEmpty()
-                    2 -> binaryInstalled && !isDownloading
+                    2 -> binaryInstalled && !isDownloading && !isCheckingExisting
                     else -> true
                 }
 
@@ -372,7 +502,11 @@ private fun StepApiKey(
             tint = SpotifyGreen,
             modifier = Modifier.size(40.dp),
         )
-        Text(stringResource(R.string.onboarding_key_title), style = MaterialTheme.typography.headlineLarge)
+        Text(
+            stringResource(R.string.onboarding_key_title),
+            style = MaterialTheme.typography.headlineLarge,
+            color = TextPrimary,
+        )
         Text(
             stringResource(R.string.onboarding_key_desc),
             style = MaterialTheme.typography.bodyLarge,
@@ -477,7 +611,11 @@ private fun StepDeviceName(
             tint = SpotifyGreen,
             modifier = Modifier.size(40.dp),
         )
-        Text(stringResource(R.string.onboarding_name_title), style = MaterialTheme.typography.headlineLarge)
+        Text(
+            stringResource(R.string.onboarding_name_title),
+            style = MaterialTheme.typography.headlineLarge,
+            color = TextPrimary,
+        )
         Text(
             stringResource(R.string.onboarding_name_desc),
             style = MaterialTheme.typography.bodyLarge,
@@ -491,25 +629,124 @@ private fun StepDeviceName(
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth(),
         )
+        // Faithful Spotify Connect sheet preview
         Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(28.dp),
+            color = Color(0xFF141414),
+            shape = RoundedCornerShape(26.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, SpotifyGreen.copy(alpha = 0.35f), RoundedCornerShape(28.dp)),
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(26.dp)),
         ) {
-            Row(
-                modifier = Modifier.padding(18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(Icons.Rounded.Speaker, contentDescription = null, tint = SpotifyGreen)
-                Column {
-                    Text(deviceName.ifBlank { "Spoticast" }, style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        stringResource(R.string.onboarding_name_preview),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = SpotifyGreen,
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.25f)),
+                )
+                Text(
+                    text = "Connect",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = TextPrimary,
+                )
+
+                // Active "This phone" card
+                Surface(
+                    color = Color(0xFF222222),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.guide_this_phone),
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary,
+                            )
+                            Text(
+                                text = stringResource(R.string.guide_connected),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SpotifyGreen,
+                            )
+                        }
+                        Icon(
+                            Icons.Rounded.Smartphone,
+                            contentDescription = null,
+                            tint = SpotifyGreen,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                }
+
+                // Dimmed unavailable device row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Tv,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.30f),
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Column {
+                        Text(
+                            text = stringResource(R.string.guide_other_speaker),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Color.White.copy(alpha = 0.42f),
+                        )
+                        Text(
+                            text = stringResource(R.string.onboarding_preview_unavailable),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.30f),
+                        )
+                    }
+                }
+
+                // Highlighted preview of user's Spoticast receiver
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SpotifyGreen.copy(alpha = 0.12f))
+                        .border(1.dp, SpotifyGreen.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Speaker,
+                        contentDescription = null,
+                        tint = TextPrimary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = deviceName.ifBlank { "Spoticast" },
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = TextPrimary,
+                        )
+                        Text(
+                            text = stringResource(R.string.onboarding_name_preview),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SpotifyGreen,
+                        )
+                    }
+                    Icon(
+                        Icons.Rounded.MoreHoriz,
+                        contentDescription = null,
+                        tint = TextSecondary,
                     )
                 }
             }
@@ -521,6 +758,7 @@ private fun StepDeviceName(
 private fun StepDownloadBinary(
     abiLabel: String,
     androidAbi: String,
+    isCheckingExisting: Boolean,
     isDownloading: Boolean,
     progress: Float,
     status: String,
@@ -537,14 +775,35 @@ private fun StepDownloadBinary(
             tint = SpotifyGreen,
             modifier = Modifier.size(40.dp),
         )
-        Text(stringResource(R.string.onboarding_dl_title), style = MaterialTheme.typography.headlineLarge)
+        Text(
+            stringResource(R.string.onboarding_dl_title),
+            style = MaterialTheme.typography.headlineLarge,
+            color = TextPrimary,
+        )
         Text(
             stringResource(R.string.onboarding_dl_desc, abiLabel, androidAbi),
             style = MaterialTheme.typography.bodyLarge,
             color = TextSecondary,
         )
 
-        if (binaryInstalled) {
+        if (isCheckingExisting) {
+            Surface(
+                color = SurfaceCard,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = SpotifyGreen)
+                    Text(status.ifBlank { stringResource(R.string.onboarding_dl_checking) }, color = TextSecondary)
+                }
+            }
+        }
+
+        if (binaryInstalled && !isCheckingExisting) {
             Surface(
                 color = SpotifyGreen.copy(alpha = 0.14f),
                 shape = RoundedCornerShape(24.dp),
@@ -557,7 +816,11 @@ private fun StepDownloadBinary(
                 ) {
                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = SpotifyGreen)
                     Column {
-                        Text(stringResource(R.string.onboarding_dl_ready), fontWeight = FontWeight.SemiBold)
+                        Text(
+                            stringResource(R.string.onboarding_dl_ready),
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary,
+                        )
                         Text(
                             installedVersion ?: abiLabel,
                             style = MaterialTheme.typography.bodyMedium,
@@ -604,7 +867,7 @@ private fun StepDownloadBinary(
         }
 
         Button(
-            enabled = !isDownloading,
+            enabled = !isDownloading && !isCheckingExisting,
             onClick = onDownloadOfficial,
             colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
             shape = CircleShape,
@@ -619,7 +882,7 @@ private fun StepDownloadBinary(
         }
 
         OutlinedButton(
-            enabled = !isDownloading,
+            enabled = !isDownloading && !isCheckingExisting,
             onClick = onPickManualTar,
             shape = CircleShape,
             modifier = Modifier.fillMaxWidth(),
@@ -652,7 +915,11 @@ private fun StepAlwaysOn(
             tint = SpotifyGreen,
             modifier = Modifier.size(40.dp),
         )
-        Text(stringResource(R.string.onboarding_battery_title), style = MaterialTheme.typography.headlineLarge)
+        Text(
+            stringResource(R.string.onboarding_battery_title),
+            style = MaterialTheme.typography.headlineLarge,
+            color = TextPrimary,
+        )
         Text(
             stringResource(R.string.onboarding_battery_desc),
             style = MaterialTheme.typography.bodyLarge,
@@ -676,6 +943,7 @@ private fun StepAlwaysOn(
                             if (ignoringBattery) R.string.onboarding_battery_ok else R.string.onboarding_battery_warn,
                         ),
                         fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -697,7 +965,7 @@ private fun StepAlwaysOn(
             }
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || !notifGranted) {
             Surface(
                 color = SurfaceCard,
                 shape = RoundedCornerShape(28.dp),
@@ -708,16 +976,30 @@ private fun StepAlwaysOn(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
                         Icon(
                             if (notifGranted) Icons.Rounded.CheckCircle else Icons.Rounded.NotificationsActive,
                             contentDescription = null,
                             tint = if (notifGranted) SpotifyGreen else TextSecondary,
                         )
-                        Text(stringResource(R.string.onboarding_notif_label), fontWeight = FontWeight.SemiBold)
+                        Text(
+                            stringResource(
+                                if (notifGranted) R.string.onboarding_notif_enabled else R.string.onboarding_notif_label,
+                            ),
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary,
+                        )
                     }
-                    if (!notifGranted) {
-                        TextButton(onClick = onRequestNotif) { Text(stringResource(R.string.common_allow)) }
+                    TextButton(onClick = onRequestNotif) {
+                        Text(
+                            stringResource(
+                                if (notifGranted) R.string.onboarding_battery_review else R.string.common_allow,
+                            ),
+                        )
                     }
                 }
             }
@@ -734,7 +1016,11 @@ private fun StepConnectGuide(deviceName: String) {
             tint = SpotifyGreen,
             modifier = Modifier.size(40.dp),
         )
-        Text(stringResource(R.string.onboarding_connect_title), style = MaterialTheme.typography.headlineLarge)
+        Text(
+            stringResource(R.string.onboarding_connect_title),
+            style = MaterialTheme.typography.headlineLarge,
+            color = TextPrimary,
+        )
         Text(
             stringResource(R.string.onboarding_connect_desc),
             style = MaterialTheme.typography.bodyLarge,

@@ -96,6 +96,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
 import androidx.palette.graphics.Palette
 import coil.imageLoader
@@ -918,26 +920,42 @@ fun NowPlayingScreen(
         )
     }
 
-    // Idle "How to connect" animated guide dialog
+    // Idle "How to connect" animated guide dialog (full-width custom Dialog)
     if (showConnectGuideDialog) {
-        AlertDialog(
+        Dialog(
             onDismissRequest = { showConnectGuideDialog = false },
-            containerColor = Color(0xFF14171D),
-            shape = RoundedCornerShape(28.dp),
-            title = { Text(stringResource(R.string.guide_dialog_title), color = TextPrimary) },
-            text = {
-                SpotifyConnectGuideAnimation(deviceName = deviceName)
-            },
-            confirmButton = {
-                Button(
-                    onClick = { showConnectGuideDialog = false },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
-                    shape = CircleShape,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                color = Color(0xFF14171D),
+                shape = RoundedCornerShape(32.dp),
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 480.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text("OK")
+                    Text(
+                        text = stringResource(R.string.guide_dialog_title),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = TextPrimary,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    SpotifyConnectGuideAnimation(deviceName = deviceName)
+                    Button(
+                        onClick = { showConnectGuideDialog = false },
+                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
+                        shape = CircleShape,
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
+                        Text("OK", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 12.dp))
+                    }
                 }
-            },
-        )
+            }
+        }
     }
 }
 

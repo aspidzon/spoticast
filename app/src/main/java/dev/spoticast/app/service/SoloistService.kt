@@ -674,16 +674,7 @@ class SoloistService : Service() {
     }
 
     private fun createNotificationChannel() {
-        val nm = getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            getString(R.string.notification_channel_name),
-            NotificationManager.IMPORTANCE_LOW,
-        ).apply {
-            description = getString(R.string.notification_channel_desc)
-            setShowBadge(false)
-        }
-        nm.createNotificationChannel(channel)
+        ensureNotificationChannel(this)
     }
 
     private fun localizedResContext(): Context {
@@ -821,6 +812,28 @@ class SoloistService : Service() {
         fun stop(context: Context) {
             val intent = Intent(context, SoloistService::class.java).apply { action = ACTION_STOP }
             context.startService(intent)
+        }
+
+        /**
+         * Ensures the playback notification channel exists. Returns true when newly
+         * created (on Android 13+ with targetSdk < 33 this triggers the system
+         * notification permission prompt immediately).
+         */
+        fun ensureNotificationChannel(context: Context): Boolean {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            val existed = nm.getNotificationChannel(CHANNEL_ID) != null
+            if (!existed) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    context.getString(R.string.notification_channel_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = context.getString(R.string.notification_channel_desc)
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(channel)
+            }
+            return !existed
         }
     }
 }

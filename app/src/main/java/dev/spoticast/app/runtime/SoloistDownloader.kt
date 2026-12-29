@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import java.io.BufferedInputStream
 import java.io.File
@@ -16,8 +17,22 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 
 sealed class DownloadResult {
-    data class Success(val version: String?, val abi: SoloistAbi) : DownloadResult()
+    data class Success(
+        val version: String?,
+        val abi: SoloistAbi,
+        val remoteFingerprint: String? = null,
+    ) : DownloadResult()
     data class Error(val message: String) : DownloadResult()
+}
+
+sealed class SoloistInspectResult {
+    data class AlreadyInstalled(
+        val version: String?,
+        val abi: SoloistAbi,
+        val fingerprint: String?,
+    ) : SoloistInspectResult()
+    data class NeedsReinstall(val reason: String) : SoloistInspectResult()
+    data object NotInstalled : SoloistInspectResult()
 }
 
 class SoloistDownloader(
@@ -29,6 +44,81 @@ class SoloistDownloader(
         .readTimeout(90, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
+
+    private val headClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    private fun computeRemoteFingerprint(response: Response): String? {
+        val etag = response.header("ETag")?.trim()?.takeIf { it.isNotBlank() }
+        if (etag != null) return etag
+        val lastMod = response.header("Last-Modified")?.trim().orEmpty()
+        val len = response.header("Content-Length")?.trim().orEmpty()
+        return if (lastMod.isNotBlank() || len.isNotBlank()) "$lastMod|$len" else null
+    }
+
+    private fun fetchRemoteFingerprint(url: String): String? {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .head()
+                .header("User-Agent", "Spoticast-Android/1.0")
+                .build()
+            headClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) computeRemoteFingerprint(resp) else null
+            }
+        }.getOrNull()
+    }
+
+    suspend fun inspectExisting(savedFingerprint: String?): SoloistInspectResult = withContext(Dispatchers.IO) {
+        val abi = runtimeManager.detectedAbi
+        val soloistDir = runtimeManager.soloistDir
+        val soloistFiles = soloistDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("soloist") }
+            .orEmpty()
+        val staleTars = context.cacheDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("soloist_download") && it.name.endsWith(".tar.gz") }
+            .orEmpty()
+
+        val installedValid = runtimeManager.isSoloistInstalled() &&
+            runCatching { validateElfArchitecture(runtimeManager.soloistBinary, abi); true }
+                .getOrDefault(false)
+
+        if (soloistFiles.size > 1) {
+            LogStore.warn("Downloader", "Múltiples archivos de Soloist detectados (${soloistFiles.size}); limpiando...")
+            soloistFiles.forEach { runCatching { it.delete() } }
+            staleTars.forEach { runCatching { it.delete() } }
+            return@withContext SoloistInspectResult.NeedsReinstall("duplicate")
+        }
+
+        if (!installedValid && (staleTars.isNotEmpty() || soloistFiles.isNotEmpty())) {
+            LogStore.warn("Downloader", "Descarga previa sin instalar detectada; limpiando para reinstalar...")
+            staleTars.forEach { runCatching { it.delete() } }
+            soloistFiles.forEach { runCatching { it.delete() } }
+            return@withContext SoloistInspectResult.NeedsReinstall("stale_download")
+        }
+
+        if (installedValid) {
+            staleTars.forEach { runCatching { it.delete() } }
+            val remoteFp = fetchRemoteFingerprint(abi.downloadUrl)
+            val version = runtimeManager.readSoloistVersion()
+            if (savedFingerprint != null && remoteFp != null && savedFingerprint != remoteFp) {
+                LogStore.info("Downloader", "Nueva build oficial disponible; limpiando para actualizar...")
+                soloistFiles.forEach { runCatching { it.delete() } }
+                return@withContext SoloistInspectResult.NeedsReinstall("outdated")
+            }
+            LogStore.info("Downloader", "Soloist válido ya instalado: ${version ?: abi.soloistLabel}")
+            return@withContext SoloistInspectResult.AlreadyInstalled(
+                version = version,
+                abi = abi,
+                fingerprint = remoteFp ?: savedFingerprint,
+            )
+        }
+
+        SoloistInspectResult.NotInstalled
+    }
 
     suspend fun downloadOfficial(
         onProgress: (fraction: Float, status: String) -> Unit,
@@ -52,6 +142,7 @@ class SoloistDownloader(
                     ?: return@withContext DownloadResult.Error("Respuesta vacía del servidor de Spotify.")
 
                 val totalBytes = body.contentLength()
+                val remoteFingerprint = computeRemoteFingerprint(response)
                 val tmpTar = File(context.cacheDir, "soloist_download.tar.gz")
                 try {
                     body.byteStream().use { input ->
@@ -86,13 +177,13 @@ class SoloistDownloader(
                 } finally {
                     tmpTar.delete()
                 }
-            }
 
-            onProgress(0.96f, "Comprobando versión instalada...")
-            val version = runtimeManager.readSoloistVersion()
-            onProgress(1f, "Soloist listo (${version ?: abi.soloistLabel})")
-            LogStore.info("Downloader", "Soloist instalado correctamente: ${version ?: "desconocida"}")
-            DownloadResult.Success(version, abi)
+                onProgress(0.96f, "Comprobando versión instalada...")
+                val version = runtimeManager.readSoloistVersion()
+                onProgress(1f, "Soloist listo (${version ?: abi.soloistLabel})")
+                LogStore.info("Downloader", "Soloist instalado correctamente: ${version ?: "desconocida"}")
+                return@withContext DownloadResult.Success(version, abi, remoteFingerprint)
+            }
         } catch (e: Exception) {
             LogStore.error("Downloader", "Error instalando Soloist: ${e.message}")
             DownloadResult.Error(e.message ?: "Error desconocido al descargar Soloist.")
@@ -155,6 +246,11 @@ class SoloistDownloader(
             Os.chmod(tmpBinary.absolutePath, 493 /* 0755 */)
 
             val dest = runtimeManager.soloistBinary
+            // Clean any duplicate/stale soloist files before installing the fresh binary
+            soloistDir.listFiles()
+                ?.filter { it.isFile && it.name.startsWith("soloist") && it.absolutePath != tmpBinary.absolutePath }
+                ?.forEach { runCatching { it.delete() } }
+
             if (!tmpBinary.renameTo(dest)) {
                 tmpBinary.copyTo(dest, overwrite = true)
                 tmpBinary.delete()

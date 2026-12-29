@@ -41,8 +41,11 @@
     <string name="onboarding_name_desc">Este es el nombre que aparecerá en Spotify Connect en tu teléfono, PC o tablet.</string>
     <string name="onboarding_name_label">Nombre en Spotify Connect</string>
     <string name="onboarding_name_preview">Spotify Connect · Vista previa</string>
+    <string name="onboarding_preview_unavailable">No disponible</string>
     <string name="onboarding_dl_title">Descargar Spotify Soloist</string>
     <string name="onboarding_dl_desc">Se descargará directamente desde el CDN oficial de Spotify para la arquitectura de este dispositivo (%1$s · %2$s).</string>
+    <string name="onboarding_dl_checking">Comprobando si Soloist ya está instalado…</string>
+    <string name="onboarding_dl_cleaning">Limpiando archivos previos y reinstalando…</string>
     <string name="onboarding_dl_ready">Binario oficial listo</string>
     <string name="onboarding_dl_btn">Descargar Soloist oficial (%1$s)</string>
     <string name="onboarding_dl_redownload">Volver a descargar última versión</string>
@@ -54,7 +57,10 @@
     <string name="onboarding_battery_warn">Optimización de batería activa</string>
     <string name="onboarding_battery_allow">Permitir ejecución 24/7</string>
     <string name="onboarding_battery_review">Revisar permiso</string>
+    <string name="onboarding_battery_toast_ok">Optimización de batería desactivada ✓</string>
+    <string name="onboarding_battery_toast_warn">La optimización de batería sigue activa</string>
     <string name="onboarding_notif_label">Notificación de reproducción</string>
+    <string name="onboarding_notif_enabled">Notificaciones habilitadas</string>
     <string name="onboarding_connect_title">Conectar desde Spotify</string>
     <string name="onboarding_connect_desc">Ahora abre Spotify en tu celular, tablet o PC y elige este receptor en Spotify Connect.</string>
 
