@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.png" alt="Spoticast logo" width="128" />
+</p>
+
 # Spoticast
 
 **Convertí cualquier celular o tablet Android viejo en un parlante inteligente de Spotify Connect, activo las 24 horas.**
