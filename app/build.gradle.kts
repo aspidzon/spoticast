@@ -56,7 +56,7 @@ android {
         @Suppress("ExpiredTargetSdkVersion")
         targetSdk = 28
         versionCode = gitVersionCode
-        versionName = "0.3.1-alpha"
+        versionName = "0.4.0-alpha"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

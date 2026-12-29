@@ -286,6 +286,9 @@ class SoloistService : Service() {
                 // Clean up any orphan soloist process left behind after a previous SIGKILL
                 cleanupOrphanSoloist(env.dataDir)
 
+                // Apply desired audio quality enumeration to Soloist's prefs files before launch
+                applyAudioQualityPrefs(env.dataDir, settings.audioQuality)
+
                 // Clear stale ws discovery files before launching
                 runCatching { runtime.wsAddrFile.delete() }
                 runCatching { runtime.wsPortFile.delete() }
@@ -508,6 +511,62 @@ class SoloistService : Service() {
             LogStore.warn("Supervisor", "Eliminado proceso soloist huérfano (pid=$pid)")
         }
         runCatching { pidFile.delete() }
+    }
+
+    private fun applyAudioQualityPrefs(dataDir: File, qualityMode: String) {
+        val enumVal = when (qualityMode.lowercase()) {
+            "low" -> 1
+            "normal" -> 2
+            "high" -> 3
+            "very_high" -> 4
+            "lossless" -> 5
+            else -> 0 // auto
+        }
+        val updates = linkedMapOf(
+            "audio.play_bitrate_non_metered_migrated" to "true",
+            "audio.play_bitrate_enumeration" to enumVal.toString(),
+            "audio.play_bitrate_non_metered_enumeration" to enumVal.toString(),
+            "audio.sync_bitrate_enumeration" to enumVal.toString(),
+        )
+
+        val settingsDir = File(dataDir, "settings").apply { mkdirs() }
+        val prefsFiles = mutableListOf(File(settingsDir, "prefs"))
+        val usersDir = File(settingsDir, "Users")
+        if (usersDir.isDirectory) {
+            usersDir.listFiles()?.forEach { userDir ->
+                if (userDir.isDirectory) {
+                    prefsFiles.add(File(userDir, "prefs"))
+                }
+            }
+        }
+
+        runCatching {
+            for (prefsFile in prefsFiles) {
+                val lines = if (prefsFile.exists()) prefsFile.readLines().toMutableList() else mutableListOf()
+                val seen = mutableSetOf<String>()
+                for (i in lines.indices) {
+                    val trimmed = lines[i].trim()
+                    val eqIdx = trimmed.indexOf('=')
+                    if (eqIdx > 0) {
+                        val key = trimmed.substring(0, eqIdx).trim()
+                        if (updates.containsKey(key)) {
+                            lines[i] = "$key=${updates[key]}"
+                            seen.add(key)
+                        }
+                    }
+                }
+                for ((key, value) in updates) {
+                    if (key !in seen) {
+                        lines.add("$key=$value")
+                    }
+                }
+                prefsFile.parentFile?.mkdirs()
+                prefsFile.writeText(lines.joinToString("\n", postfix = "\n"))
+            }
+            LogStore.info("Supervisor", "Calidad configurada en prefs: $qualityMode (enum=$enumVal)")
+        }.onFailure {
+            LogStore.warn("Supervisor", "No se pudo escribir prefs de calidad: ${it.message}")
+        }
     }
 
     private fun stopSoloistProcess() {

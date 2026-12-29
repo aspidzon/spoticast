@@ -76,11 +76,11 @@ data class SoloistAudioQuality(
 ) {
     val badgeLabel: String?
         get() = when (tier.lowercase()) {
-            "lossless" -> if (sourceBitDepth != null) "LOSSLESS $sourceBitDepth-BIT" else "LOSSLESS"
+            "lossless" -> if (sourceBitDepth != null) "LOSSLESS ${sourceBitDepth}-BIT" else "LOSSLESS"
             "very_high" -> "320 KBPS"
-            "high" -> "HIGH"
-            "normal" -> "NORMAL"
-            "low" -> "LOW"
+            "high" -> "160 KBPS"
+            "normal" -> "96 KBPS"
+            "low" -> "24 KBPS"
             else -> null
         }
 }

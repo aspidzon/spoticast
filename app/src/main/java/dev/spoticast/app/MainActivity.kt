@@ -5,9 +5,15 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
@@ -140,6 +146,15 @@ class MainActivity : ComponentActivity() {
                     }
 
                     Box(modifier = Modifier.fillMaxSize()) {
+                        BackHandler(enabled = currentScreen == AppScreen.SETTINGS) {
+                            lastInteractionMs = System.currentTimeMillis()
+                            currentScreen = AppScreen.NOW_PLAYING
+                        }
+                        BackHandler(enabled = currentScreen == AppScreen.NOW_PLAYING && screensaverVisible) {
+                            screensaverVisible = false
+                            lastInteractionMs = System.currentTimeMillis()
+                        }
+
                         when (currentScreen) {
                             AppScreen.ONBOARDING -> {
                                 OnboardingScreen(
@@ -154,6 +169,7 @@ class MainActivity : ComponentActivity() {
                             AppScreen.NOW_PLAYING -> {
                                 NowPlayingScreen(
                                     deviceName = settings.deviceName,
+                                    audioQuality = settings.audioQuality,
                                     serviceSnapshot = serviceSnapshot,
                                     playback = playback,
                                     onPlayPause = { ServiceStateHolder.commandClient?.togglePlayPause() },
@@ -165,6 +181,24 @@ class MainActivity : ComponentActivity() {
                                         ServiceStateHolder.commandClient?.setShuffle(!playback.shuffle)
                                     },
                                     onCycleRepeat = { ServiceStateHolder.commandClient?.cycleRepeatMode() },
+                                    onRenameDevice = { newName ->
+                                        app.preferences.setDeviceName(newName)
+                                        SoloistService.restart(this@MainActivity)
+                                        Toast.makeText(
+                                            localizedContext,
+                                            localizedContext.getString(R.string.settings_name_saved),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    },
+                                    onSelectAudioQuality = { newQuality ->
+                                        app.preferences.setAudioQuality(newQuality)
+                                        SoloistService.restart(this@MainActivity)
+                                        Toast.makeText(
+                                            localizedContext,
+                                            localizedContext.getString(R.string.np_quality_saved),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    },
                                     onOpenScreensaver = { screensaverVisible = true },
                                     onOpenSettings = {
                                         screensaverVisible = false
@@ -180,7 +214,11 @@ class MainActivity : ComponentActivity() {
                                     },
                                 )
 
-                                if (screensaverVisible) {
+                                AnimatedVisibility(
+                                    visible = screensaverVisible,
+                                    enter = fadeIn(animationSpec = tween(550)),
+                                    exit = fadeOut(animationSpec = tween(400)),
+                                ) {
                                     ScreensaverOverlay(
                                         deviceName = settings.deviceName,
                                         oledBlack = settings.oledBlackScreensaver,

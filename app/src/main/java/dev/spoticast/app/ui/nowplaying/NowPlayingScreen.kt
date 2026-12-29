@@ -1,13 +1,21 @@
 package dev.spoticast.app.ui.nowplaying
 
 import android.graphics.Bitmap
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,12 +31,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -40,16 +52,20 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,7 +73,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,9 +82,14 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -77,28 +98,53 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.palette.graphics.Palette
-import coil.compose.AsyncImage
+import coil.imageLoader
 import coil.request.ImageRequest
+import coil.request.SuccessResult
 import dev.spoticast.app.R
 import dev.spoticast.app.service.ServiceSnapshot
 import dev.spoticast.app.service.ServiceStatus
 import dev.spoticast.app.ui.components.AmbientBackdrop
+import dev.spoticast.app.ui.components.SpotifyConnectGuideAnimation
 import dev.spoticast.app.ui.components.createBlurredWashBitmap
 import dev.spoticast.app.ui.components.spoticastSafeArea
 import dev.spoticast.app.ui.theme.SpotifyGreen
+import dev.spoticast.app.ui.theme.SurfaceCard
 import dev.spoticast.app.ui.theme.TextPrimary
 import dev.spoticast.app.ui.theme.TextSecondary
 import dev.spoticast.app.ui.theme.WarningAmber
 import dev.spoticast.app.ws.PlaybackUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+private data class LoadedCover(
+    val url: String,
+    val bitmap: ImageBitmap,
+)
+
+private data class QualityOption(
+    val mode: String,
+    val titleRes: Int,
+    val descRes: Int,
+    val shortBadge: String,
+)
+
+private val QUALITY_OPTIONS = listOf(
+    QualityOption("auto", R.string.quality_auto, R.string.quality_auto_desc, "AUTO"),
+    QualityOption("lossless", R.string.quality_lossless, R.string.quality_lossless_desc, "LOSSLESS"),
+    QualityOption("very_high", R.string.quality_very_high, R.string.quality_very_high_desc, "320 KBPS"),
+    QualityOption("high", R.string.quality_high, R.string.quality_high_desc, "160 KBPS"),
+    QualityOption("normal", R.string.quality_normal, R.string.quality_normal_desc, "96 KBPS"),
+    QualityOption("low", R.string.quality_low, R.string.quality_low_desc, "24 KBPS"),
+)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NowPlayingScreen(
     deviceName: String,
+    audioQuality: String,
     serviceSnapshot: ServiceSnapshot,
     playback: PlaybackUiState,
     onPlayPause: () -> Unit,
@@ -108,26 +154,72 @@ fun NowPlayingScreen(
     onVolumeChange: (Int) -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onRenameDevice: (String) -> Unit,
+    onSelectAudioQuality: (String) -> Unit,
     onOpenScreensaver: () -> Unit,
     onOpenSettings: () -> Unit,
     onUpdateExpiredBinary: () -> Unit,
     onUserInteraction: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 72.dp.toPx() }
 
-    // Rusty-style ambient wash + palette colors extracted off the main thread
+    // Dialog states
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameDraft by remember { mutableStateOf(deviceName) }
+    var showQualityDialog by remember { mutableStateOf(false) }
+    var showConnectGuideDialog by remember { mutableStateOf(false) }
+
+    // Cover crossfade + Rusty-style ambient wash + palette colors extracted off the main thread
+    var loadedCover by remember { mutableStateOf<LoadedCover?>(null) }
     var coverWash by remember { mutableStateOf<ImageBitmap?>(null) }
     var targetPrimary by remember { mutableStateOf(Color(0xFF1A4B38)) }
     var targetSecondary by remember { mutableStateOf(Color(0xFF16324F)) }
     var targetAccent by remember { mutableStateOf(SpotifyGreen) }
 
-    LaunchedEffect(playback.coverUrl) {
-        if (playback.coverUrl == null || !playback.hasTrack) {
+    LaunchedEffect(playback.coverUrl, playback.hasTrack) {
+        val url = playback.coverUrl
+        if (!playback.hasTrack || url.isNullOrBlank()) {
+            loadedCover = null
             coverWash = null
             targetPrimary = Color(0xFF154334)
             targetSecondary = Color(0xFF132D4A)
             targetAccent = Color(0xFF2B2250)
+            return@LaunchedEffect
+        }
+        if (loadedCover?.url == url) return@LaunchedEffect
+
+        val request = ImageRequest.Builder(context)
+            .data(url)
+            .allowHardware(false)
+            .build()
+        val result = context.imageLoader.execute(request)
+        if (result is SuccessResult) {
+            val bmp: Bitmap = result.drawable.toBitmap()
+            val (imgBmp, wash, p, s, a) = withContext(Dispatchers.Default) {
+                val mainImg = bmp.asImageBitmap()
+                val washBmp = createBlurredWashBitmap(bmp).asImageBitmap()
+                val palette = Palette.from(bmp).generate()
+                val vibrant = palette.vibrantSwatch?.rgb
+                val lightVibrant = palette.lightVibrantSwatch?.rgb
+                val darkVibrant = palette.darkVibrantSwatch?.rgb
+                val dominant = palette.dominantSwatch?.rgb
+                val darkMuted = palette.darkMutedSwatch?.rgb
+                Quint(
+                    mainImg,
+                    washBmp,
+                    Color(vibrant ?: dominant ?: 0xFF1A4B38.toInt()),
+                    Color(darkMuted ?: darkVibrant ?: 0xFF132D4A.toInt()),
+                    Color(lightVibrant ?: vibrant ?: dominant ?: 0xFF1DB954.toInt()),
+                )
+            }
+            loadedCover = LoadedCover(url, imgBmp)
+            coverWash = wash
+            targetPrimary = p
+            targetSecondary = s
+            targetAccent = a
         }
     }
 
@@ -161,6 +253,19 @@ fun NowPlayingScreen(
         }
     }
 
+    // Cover swipe drag state
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    val animatedDragX by animateFloatAsState(
+        targetValue = dragOffsetX,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "cover-drag",
+    )
+    val latestHasTrack by rememberUpdatedState(playback.hasTrack)
+    val latestPlayPause by rememberUpdatedState(onPlayPause)
+    val latestNext by rememberUpdatedState(onNext)
+    val latestPrevious by rememberUpdatedState(onPrevious)
+    val latestUserInteraction by rememberUpdatedState(onUserInteraction)
+
     val effectivePosMs = playback.currentPositionMs(nowMs)
     val durationMs = playback.durationMs.coerceAtLeast(0L)
     val displaySlider = if (isSeeking) {
@@ -170,6 +275,10 @@ fun NowPlayingScreen(
     } else {
         0f
     }
+
+    val displayedQuality = playback.qualityBadge
+        ?: QUALITY_OPTIONS.firstOrNull { it.mode == audioQuality }?.shortBadge
+        ?: "AUTO"
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Full-bleed Rusty-grade ambient wash behind display cutouts
@@ -197,6 +306,18 @@ fun NowPlayingScreen(
                 Surface(
                     color = Color.White.copy(alpha = 0.12f),
                     shape = CircleShape,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            onClick = { onUserInteraction() },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onUserInteraction()
+                                renameDraft = deviceName
+                                showRenameDialog = true
+                            },
+                        ),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -225,17 +346,29 @@ fun NowPlayingScreen(
                     }
                 }
 
+                Spacer(Modifier.width(8.dp))
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    playback.qualityBadge?.let { badge ->
+                    if (playback.qualityBadge != null || playback.wsConnected) {
                         Surface(
                             color = Color.White.copy(alpha = 0.14f),
                             shape = CircleShape,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onClick = { onUserInteraction() },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onUserInteraction()
+                                        showQualityDialog = true
+                                    },
+                                ),
                         ) {
                             Text(
-                                text = badge,
+                                text = displayedQuality,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color.White,
                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
@@ -325,56 +458,81 @@ fun NowPlayingScreen(
                         modifier = mod,
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (playback.hasTrack && !playback.coverUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(playback.coverUrl)
-                                    .crossfade(true)
-                                    .allowHardware(false)
-                                    .build(),
-                                contentDescription = stringResource(R.string.np_cover_cd, playback.title),
-                                contentScale = ContentScale.Crop,
-                                onSuccess = { result ->
-                                    val bmp: Bitmap = result.result.drawable.toBitmap()
-                                    scope.launch {
-                                        val (wash, p, s, a) = withContext(Dispatchers.Default) {
-                                            val washBmp = createBlurredWashBitmap(bmp).asImageBitmap()
-                                            val palette = Palette.from(bmp).generate()
-                                            val vibrant = palette.vibrantSwatch?.rgb
-                                            val lightVibrant = palette.lightVibrantSwatch?.rgb
-                                            val darkVibrant = palette.darkVibrantSwatch?.rgb
-                                            val dominant = palette.dominantSwatch?.rgb
-                                            val darkMuted = palette.darkMutedSwatch?.rgb
-                                            Quad(
-                                                washBmp,
-                                                Color(vibrant ?: dominant ?: 0xFF1A4B38.toInt()),
-                                                Color(darkMuted ?: darkVibrant ?: 0xFF132D4A.toInt()),
-                                                Color(lightVibrant ?: vibrant ?: dominant ?: 0xFF1DB954.toInt()),
-                                            )
-                                        }
-                                        coverWash = wash
-                                        targetPrimary = p
-                                        targetSecondary = s
-                                        targetAccent = a
-                                    }
+                        val coverTarget = loadedCover.takeIf { playback.hasTrack }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                                .widthIn(max = if (coverTarget != null) 390.dp else 340.dp)
+                                .graphicsLayer {
+                                    translationX = animatedDragX * 0.45f
+                                    rotationZ = (animatedDragX / 40f).coerceIn(-6f, 6f)
+                                }
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onTap = {
+                                            if (latestHasTrack) {
+                                                latestUserInteraction()
+                                                latestPlayPause()
+                                            }
+                                        },
+                                    )
+                                }
+                                .pointerInput(Unit) {
+                                    detectHorizontalDragGestures(
+                                        onHorizontalDrag = { _, dragAmount ->
+                                            if (latestHasTrack) {
+                                                dragOffsetX = (dragOffsetX + dragAmount).coerceIn(-220f, 220f)
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            if (latestHasTrack) {
+                                                when {
+                                                    dragOffsetX < -swipeThresholdPx -> {
+                                                        latestUserInteraction()
+                                                        latestNext()
+                                                    }
+                                                    dragOffsetX > swipeThresholdPx -> {
+                                                        latestUserInteraction()
+                                                        latestPrevious()
+                                                    }
+                                                }
+                                            }
+                                            dragOffsetX = 0f
+                                        },
+                                        onDragCancel = { dragOffsetX = 0f },
+                                    )
                                 },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(1f)
-                                    .widthIn(max = 390.dp)
-                                    .shadow(32.dp, RoundedCornerShape(32.dp))
-                                    .clip(RoundedCornerShape(32.dp)),
-                            )
-                        } else {
-                            IdleEmblemCard(
-                                deviceName = deviceName,
-                                statusMessage = serviceSnapshot.statusMessage,
-                                status = serviceSnapshot.status,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(1f)
-                                    .widthIn(max = 340.dp),
-                            )
+                        ) {
+                            Crossfade(
+                                targetState = coverTarget,
+                                animationSpec = tween(650),
+                                label = "cover-crossfade",
+                                modifier = Modifier.fillMaxSize(),
+                            ) { cover ->
+                                if (cover != null) {
+                                    Image(
+                                        bitmap = cover.bitmap,
+                                        contentDescription = stringResource(R.string.np_cover_cd, playback.title),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .shadow(32.dp, RoundedCornerShape(32.dp))
+                                            .clip(RoundedCornerShape(32.dp)),
+                                    )
+                                } else {
+                                    IdleEmblemCard(
+                                        deviceName = deviceName,
+                                        statusMessage = serviceSnapshot.statusMessage,
+                                        status = serviceSnapshot.status,
+                                        onHowToConnect = {
+                                            onUserInteraction()
+                                            showConnectGuideDialog = true
+                                        },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -627,15 +785,176 @@ fun NowPlayingScreen(
             }
         }
     }
+
+    // Rename device popup (triggered by long-pressing the top-left name pill)
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = SurfaceCard,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text(stringResource(R.string.np_rename_title), color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        stringResource(R.string.np_rename_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary,
+                    )
+                    OutlinedTextField(
+                        value = renameDraft,
+                        onValueChange = { renameDraft = it },
+                        label = { Text(stringResource(R.string.settings_device_name_label)) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = renameDraft.trim().isNotEmpty() && renameDraft.trim() != deviceName,
+                    onClick = {
+                        val cleaned = renameDraft.trim()
+                        showRenameDialog = false
+                        onRenameDevice(cleaned)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
+                    shape = CircleShape,
+                ) {
+                    Text(stringResource(R.string.settings_save_restart))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text(stringResource(R.string.common_cancel), color = TextSecondary)
+                }
+            },
+        )
+    }
+
+    // Audio quality selector popup (triggered by long-pressing the quality pill)
+    if (showQualityDialog) {
+        AlertDialog(
+            onDismissRequest = { showQualityDialog = false },
+            containerColor = SurfaceCard,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text(stringResource(R.string.np_quality_title), color = TextPrimary) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    playback.qualityBadge?.let { activeBadge ->
+                        Surface(
+                            color = SpotifyGreen.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.np_quality_real_active, activeBadge),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = SpotifyGreen,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+
+                    QUALITY_OPTIONS.forEach { option ->
+                        val selected = audioQuality == option.mode
+                        Surface(
+                            color = if (selected) SpotifyGreen.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.05f),
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable {
+                                    showQualityDialog = false
+                                    if (option.mode != audioQuality) {
+                                        onSelectAudioQuality(option.mode)
+                                    }
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(option.titleRes),
+                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (selected) SpotifyGreen else TextPrimary,
+                                    )
+                                    Text(
+                                        text = stringResource(option.descRes),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextSecondary,
+                                    )
+                                }
+                                if (selected) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = SpotifyGreen,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(R.string.np_quality_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showQualityDialog = false }) {
+                    Text(stringResource(R.string.common_cancel), color = TextSecondary)
+                }
+            },
+        )
+    }
+
+    // Idle "How to connect" animated guide dialog
+    if (showConnectGuideDialog) {
+        AlertDialog(
+            onDismissRequest = { showConnectGuideDialog = false },
+            containerColor = Color(0xFF14171D),
+            shape = RoundedCornerShape(28.dp),
+            title = { Text(stringResource(R.string.guide_dialog_title), color = TextPrimary) },
+            text = {
+                SpotifyConnectGuideAnimation(deviceName = deviceName)
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showConnectGuideDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
+                    shape = CircleShape,
+                ) {
+                    Text("OK")
+                }
+            },
+        )
+    }
 }
 
-private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+private data class Quint<A, B, C, D, E>(
+    val first: A,
+    val second: B,
+    val third: C,
+    val fourth: D,
+    val fifth: E,
+)
 
 @Composable
 private fun IdleEmblemCard(
     deviceName: String,
     statusMessage: String,
     status: ServiceStatus,
+    onHowToConnect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -646,14 +965,14 @@ private fun IdleEmblemCard(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(28.dp),
+                .padding(24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
                 modifier = Modifier
-                    .size(96.dp)
-                    .clip(RoundedCornerShape(30.dp))
+                    .size(86.dp)
+                    .clip(RoundedCornerShape(28.dp))
                     .background(SpotifyGreen.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center,
             ) {
@@ -661,10 +980,10 @@ private fun IdleEmblemCard(
                     imageVector = if (status == ServiceStatus.RUNNING) Icons.Rounded.GraphicEq else Icons.Rounded.Speaker,
                     contentDescription = null,
                     tint = SpotifyGreen,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(44.dp),
                 )
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
             Text(
                 text = "SPOTIFY CONNECT",
                 style = MaterialTheme.typography.labelMedium,
@@ -676,14 +995,31 @@ private fun IdleEmblemCard(
                 style = MaterialTheme.typography.titleLarge,
                 color = TextPrimary,
                 textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
                 text = statusMessage,
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextSecondary,
                 textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
+            Spacer(Modifier.height(16.dp))
+            FilledTonalButton(
+                onClick = onHowToConnect,
+                shape = CircleShape,
+            ) {
+                Icon(
+                    Icons.Rounded.CastConnected,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.guide_btn_how_to_connect))
+            }
         }
     }
 }

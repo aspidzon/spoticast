@@ -54,6 +54,9 @@ object SoloistProtocolParser {
                 val item = obj["item"]?.let {
                     runCatching { json.decodeFromJsonElement<SoloistEntity>(it) }.getOrNull()
                 } ?: return current
+                val quality = obj["audio_quality"]?.let {
+                    runCatching { json.decodeFromJsonElement<SoloistAudioQuality>(it) }.getOrNull()
+                }
                 current.copy(
                     trackUri = item.uri,
                     title = item.displayName,
@@ -61,7 +64,16 @@ object SoloistProtocolParser {
                     album = item.albumName,
                     coverUrl = item.bestCoverUrl,
                     durationMs = item.durationMs,
+                    qualityBadge = quality?.badgeLabel ?: current.qualityBadge,
                 )
+            }
+
+            "audio_quality_changed" -> {
+                val qualityElement = obj["audio_quality"] ?: obj
+                val quality = runCatching {
+                    json.decodeFromJsonElement<SoloistAudioQuality>(qualityElement)
+                }.getOrNull()
+                current.copy(qualityBadge = quality?.badgeLabel ?: current.qualityBadge)
             }
 
             "playback_changed" -> {
@@ -207,6 +219,9 @@ class SoloistWebSocketClient(
 
             override fun onMessage(ws: WebSocket, text: String) {
                 updateState { prev -> SoloistProtocolParser.applyEvent(prev, text) }
+                if (text.contains("\"type\":\"track_changed\"") || text.contains("\"type\": \"track_changed\"")) {
+                    requestState()
+                }
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {

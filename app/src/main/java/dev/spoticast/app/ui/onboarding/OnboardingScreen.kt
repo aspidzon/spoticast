@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -34,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -80,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import dev.spoticast.app.R
 import dev.spoticast.app.SpoticastApp
 import dev.spoticast.app.runtime.DownloadResult
+import dev.spoticast.app.ui.components.SpotifyConnectGuideAnimation
 import dev.spoticast.app.ui.components.spoticastSafeArea
 import dev.spoticast.app.ui.theme.SpotifyGreen
 import dev.spoticast.app.ui.theme.SurfaceCard
@@ -116,6 +119,10 @@ fun OnboardingScreen(
     var notifGranted by remember { mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) }
 
     val abi = remember { app.runtimeManager.detectedAbi }
+
+    BackHandler(enabled = step > 0 && !isDownloading) {
+        step--
+    }
 
     val tarPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -175,14 +182,14 @@ fun OnboardingScreen(
                         color = SpotifyGreen,
                     )
                     Text(
-                        text = stringResource(R.string.onboarding_step_of, step + 1),
+                        text = stringResource(R.string.onboarding_step_of, step + 1, 5),
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                     )
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    repeat(4) { idx ->
+                    repeat(5) { idx ->
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -283,6 +290,8 @@ fun OnboardingScreen(
                                 }
                             },
                         )
+
+                        4 -> StepConnectGuide(deviceName = deviceName)
                     }
                 }
             }
@@ -323,7 +332,8 @@ fun OnboardingScreen(
                                 step = 2
                             }
                             2 -> step = 3
-                            3 -> {
+                            3 -> step = 4
+                            4 -> {
                                 app.preferences.setOnboardingCompleted(true)
                                 onCompleted()
                             }
@@ -333,7 +343,7 @@ fun OnboardingScreen(
                     shape = CircleShape,
                 ) {
                     Text(
-                        text = stringResource(if (step == 3) R.string.onboarding_start else R.string.common_continue),
+                        text = stringResource(if (step == 4) R.string.onboarding_start else R.string.common_continue),
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                     )
@@ -712,6 +722,24 @@ private fun StepAlwaysOn(
                 }
             }
         }
+    }
+}
+
+private fun StepConnectGuide(deviceName: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Icon(
+            imageVector = Icons.Rounded.CastConnected,
+            contentDescription = null,
+            tint = SpotifyGreen,
+            modifier = Modifier.size(40.dp),
+        )
+        Text(stringResource(R.string.onboarding_connect_title), style = MaterialTheme.typography.headlineLarge)
+        Text(
+            stringResource(R.string.onboarding_connect_desc),
+            style = MaterialTheme.typography.bodyLarge,
+            color = TextSecondary,
+        )
+        SpotifyConnectGuideAnimation(deviceName = deviceName)
     }
 }
 

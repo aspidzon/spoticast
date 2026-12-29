@@ -1,11 +1,9 @@
 package dev.spoticast.app.updater
 
-import android.app.PendingIntent
-import android.content.BroadcastReceiver
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageInstaller
-import android.os.Build
+import androidx.core.content.FileProvider
 import dev.spoticast.app.runtime.LogStore
 import dev.spoticast.app.runtime.SoloistAbi
 import dev.spoticast.app.service.SoloistService
@@ -265,14 +263,40 @@ object AppUpdater {
                     }
                 }
 
-                // Stop Soloist cleanly before committing so native libs are released promptly
+                // Stop Soloist cleanly before launching installer so native libs are released promptly
                 _state.value = UpdateUiState.Installing("Deteniendo Soloist y preparando instalador...")
                 LogStore.info("Updater", "APK descargado (${apkFile.length()} bytes). Deteniendo Soloist...")
                 runCatching { SoloistService.stop(appCtx) }
-                delay(450L)
+                delay(350L)
 
-                commitPackageInstallerSession(appCtx, apkFile)
-                _state.value = UpdateUiState.Installing("Confirma la actualización en el diálogo del sistema")
+                val apkUri = FileProvider.getUriForFile(
+                    appCtx,
+                    "${appCtx.packageName}.fileprovider",
+                    apkFile,
+                )
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (context !is Activity) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+
+                _state.value = UpdateUiState.Installing(
+                    status = "Instalador listo. Confirma \"Actualizar\" en el diálogo del sistema.",
+                    confirmIntent = installIntent,
+                )
+
+                withContext(Dispatchers.Main) {
+                    try {
+                        context.startActivity(installIntent)
+                        LogStore.info("Updater", "Instalador del sistema abierto para ${available.assetName}")
+                    } catch (e: Exception) {
+                        val fallbackIntent = Intent(installIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        appCtx.startActivity(fallbackIntent)
+                        LogStore.info("Updater", "Instalador abierto via applicationContext para ${available.assetName}")
+                    }
+                }
             } catch (e: Exception) {
                 apkFile.delete()
                 val msg = "No se pudo actualizar: ${e.message ?: "error desconocido"}"
@@ -281,94 +305,7 @@ object AppUpdater {
             }
         }
 
-    private fun commitPackageInstallerSession(context: Context, apkFile: File) {
-        val pi = context.packageManager.packageInstaller
-        runCatching {
-            pi.mySessions.forEach { stale ->
-                runCatching { pi.abandonSession(stale.sessionId) }
-            }
-        }
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            setAppPackageName(context.packageName)
-            setSize(apkFile.length())
-        }
-        val sessionId = pi.createSession(params)
-        try {
-            pi.openSession(sessionId).use { session ->
-                session.openWrite(CACHED_APK_NAME, 0, apkFile.length()).use { out ->
-                    apkFile.inputStream().use { input -> input.copyTo(out, bufferSize = 64 * 1024) }
-                    session.fsync(out)
-                }
-                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-                val pending = PendingIntent.getBroadcast(
-                    context,
-                    sessionId,
-                    Intent(context, UpdateInstallReceiver::class.java),
-                    flags,
-                )
-                session.commit(pending.intentSender)
-            }
-        } catch (t: Throwable) {
-            runCatching { pi.abandonSession(sessionId) }
-            throw t
-        }
-    }
-
-    internal fun clearCachedApk(context: Context) {
+    fun clearCachedApk(context: Context) {
         File(context.cacheDir, CACHED_APK_NAME).delete()
-    }
-}
-
-class UpdateInstallReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-        val rawMsg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
-
-        when (status) {
-            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                val confirmIntent: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(Intent.EXTRA_INTENT)
-                }
-                if (confirmIntent != null) {
-                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    AppUpdater.setState(
-                        UpdateUiState.Installing(
-                            status = "Confirma la actualización en el diálogo del sistema",
-                            confirmIntent = confirmIntent,
-                        ),
-                    )
-                    runCatching { context.startActivity(confirmIntent) }
-                }
-            }
-
-            PackageInstaller.STATUS_SUCCESS -> {
-                AppUpdater.clearCachedApk(context)
-                LogStore.info("Updater", "Actualización completada con éxito.")
-                AppUpdater.reset()
-            }
-
-            else -> {
-                AppUpdater.clearCachedApk(context)
-                val friendly = when (status) {
-                    PackageInstaller.STATUS_FAILURE_CONFLICT ->
-                        "Conflicto de firma con la versión instalada. Si venías de un build debug antiguo, desinstala una única vez e instala este release."
-                    PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
-                        "El APK no es compatible con este dispositivo."
-                    PackageInstaller.STATUS_FAILURE_STORAGE ->
-                        "Espacio insuficiente para instalar la actualización."
-                    PackageInstaller.STATUS_FAILURE_ABORTED ->
-                        "Actualización cancelada."
-                    else ->
-                        "Error del instalador (código $status)."
-                }
-                val detail = if (rawMsg.isNotBlank()) "$friendly ($rawMsg)" else friendly
-                LogStore.error("Updater", detail)
-                AppUpdater.setState(UpdateUiState.Error(detail))
-            }
-        }
     }
 }

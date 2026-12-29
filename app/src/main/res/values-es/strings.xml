@@ -25,7 +25,7 @@
     <string name="common_allow">Permitir</string>
 
     <!-- Onboarding -->
-    <string name="onboarding_step_of">Paso %1$d de 4</string>
+    <string name="onboarding_step_of">Paso %1$d de %2$d</string>
     <string name="onboarding_start">Iniciar Spoticast</string>
     <string name="onboarding_key_title">Convierte este equipo en receptor Spotify Connect</string>
     <string name="onboarding_key_desc">Spoticast ejecuta el binario oficial de Spotify Soloist sin root ni Termux. Por razones legales no incluimos el binario ni claves API: todo se guarda cifrado en tu dispositivo.</string>
@@ -55,6 +55,18 @@
     <string name="onboarding_battery_allow">Permitir ejecución 24/7</string>
     <string name="onboarding_battery_review">Revisar permiso</string>
     <string name="onboarding_notif_label">Notificación de reproducción</string>
+    <string name="onboarding_connect_title">Conectar desde Spotify</string>
+    <string name="onboarding_connect_desc">Ahora abre Spotify en tu celular, tablet o PC y elige este receptor en Spotify Connect.</string>
+
+    <!-- Animación guía Connect -->
+    <string name="guide_step_1">1. En otro dispositivo, abre Spotify y toca el ícono de Connect.</string>
+    <string name="guide_step_2">2. Elige \"%1$s\" en la lista de dispositivos disponibles.</string>
+    <string name="guide_step_3">3. ¡Listo! La música sonará acá incluso con la pantalla apagada.</string>
+    <string name="guide_this_phone">Este teléfono</string>
+    <string name="guide_other_speaker">TV del living</string>
+    <string name="guide_connected">CONECTADO</string>
+    <string name="guide_btn_how_to_connect">Cómo conectar</string>
+    <string name="guide_dialog_title">Conectar desde Spotify</string>
 
     <!-- Now Playing -->
     <string name="np_ready">Listo para reproducir</string>
@@ -70,6 +82,24 @@
     <string name="np_play">Reproducir</string>
     <string name="np_pause">Pausar</string>
     <string name="np_cover_cd">Carátula de %1$s</string>
+    <string name="np_rename_title">Renombrar dispositivo</string>
+    <string name="np_rename_hint">Al guardar se reinicia Soloist para mostrar el nuevo nombre en Spotify Connect.</string>
+    <string name="np_quality_title">Calidad de audio</string>
+    <string name="np_quality_real_active">Reportada por Soloist ahora: %1$s</string>
+    <string name="np_quality_note">Nota: Soloist aplica la calidad preferida al iniciar (reinicia el servicio). Lossless requiere Premium en una región compatible.</string>
+    <string name="np_quality_saved">Calidad actualizada (reiniciando servicio)</string>
+    <string name="quality_auto">Automática</string>
+    <string name="quality_auto_desc">Deja que Spotify elija según tu conexión</string>
+    <string name="quality_lossless">Lossless</string>
+    <string name="quality_lossless_desc">FLAC hasta 24-bit/44.1 kHz (Premium)</string>
+    <string name="quality_very_high">Muy alta</string>
+    <string name="quality_very_high_desc">~320 kbps</string>
+    <string name="quality_high">Alta</string>
+    <string name="quality_high_desc">~160 kbps</string>
+    <string name="quality_normal">Normal</string>
+    <string name="quality_normal_desc">~96 kbps</string>
+    <string name="quality_low">Baja</string>
+    <string name="quality_low_desc">~24 kbps</string>
 
     <!-- Screensaver -->
     <string name="screensaver_hint">%1$s · Toca para volver</string>

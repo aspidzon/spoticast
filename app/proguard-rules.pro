@@ -8,6 +8,7 @@
 
 # Keep Tink / EncryptedSharedPreferences protobuf messages & key managers
 -keep class com.google.crypto.tink.shaded.protobuf.** { *; }
+-keep class androidx.core.content.FileProvider { *; }
 
 # Silence missing optional codec/JVM-only class warnings in commons-compress, OkHttp & Tink
 -dontwarn org.apache.commons.compress.**
