@@ -144,6 +144,7 @@
     <string name="settings_install_perm_msg">Allow Spoticast to install its own updates to continue.</string>
     <string name="settings_install_perm_done">Enabled, install now</string>
     <string name="settings_open_installer">Open installer</string>
+    <string name="settings_open_browser">Download in browser</string>
 
     <!-- Behavior & display -->
     <string name="settings_behavior_card">Behavior &amp; display</string>

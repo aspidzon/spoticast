@@ -144,6 +144,7 @@
     <string name="settings_install_perm_msg">Permite a Spoticast instalar sus propias actualizaciones para continuar.</string>
     <string name="settings_install_perm_done">Ya lo habilité, instalar</string>
     <string name="settings_open_installer">Abrir instalador</string>
+    <string name="settings_open_browser">Descargar en navegador</string>
 
     <!-- Comportamiento y pantalla -->
     <string name="settings_behavior_card">Comportamiento y pantalla</string>

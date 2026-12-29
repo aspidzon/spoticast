@@ -1,11 +1,14 @@
 package dev.spoticast.app.updater
 
-import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import dev.spoticast.app.SpoticastApp
 import dev.spoticast.app.runtime.LogStore
 import dev.spoticast.app.runtime.SoloistAbi
+import dev.spoticast.app.service.ServiceStateHolder
+import dev.spoticast.app.service.ServiceStatus
 import dev.spoticast.app.service.SoloistService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -55,6 +58,7 @@ sealed class UpdateUiState {
     data class Installing(
         val status: String,
         val confirmIntent: Intent? = null,
+        val downloadUrl: String? = null,
     ) : UpdateUiState()
     data class Error(val message: String) : UpdateUiState()
 }
@@ -263,39 +267,38 @@ object AppUpdater {
                     }
                 }
 
-                // Stop Soloist cleanly before launching installer so native libs are released promptly
+                // Stop Soloist cleanly and wait until the service actually stops so native libs are released
                 _state.value = UpdateUiState.Installing("Deteniendo Soloist y preparando instalador...")
                 LogStore.info("Updater", "APK descargado (${apkFile.length()} bytes). Deteniendo Soloist...")
                 runCatching { SoloistService.stop(appCtx) }
-                delay(350L)
+                var waited = 0
+                while (waited < 25 && ServiceStateHolder.snapshot.value.status != ServiceStatus.STOPPED) {
+                    delay(100L)
+                    waited++
+                }
 
                 val apkUri = FileProvider.getUriForFile(
                     appCtx,
                     "${appCtx.packageName}.fileprovider",
                     apkFile,
                 )
+                // Always launch PackageInstaller in its own detached task so Android killing
+                // our process during self-update never tears down the installer UI.
                 val installIntent = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(apkUri, "application/vnd.android.package-archive")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    if (context !is Activity) {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
 
                 _state.value = UpdateUiState.Installing(
                     status = "Instalador listo. Confirma \"Actualizar\" en el diálogo del sistema.",
                     confirmIntent = installIntent,
+                    downloadUrl = available.assetUrl,
                 )
 
                 withContext(Dispatchers.Main) {
-                    try {
-                        context.startActivity(installIntent)
-                        LogStore.info("Updater", "Instalador del sistema abierto para ${available.assetName}")
-                    } catch (e: Exception) {
-                        val fallbackIntent = Intent(installIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        appCtx.startActivity(fallbackIntent)
-                        LogStore.info("Updater", "Instalador abierto via applicationContext para ${available.assetName}")
-                    }
+                    appCtx.startActivity(installIntent)
+                    LogStore.info("Updater", "Instalador del sistema abierto para ${available.assetName}")
                 }
             } catch (e: Exception) {
                 apkFile.delete()
@@ -307,5 +310,18 @@ object AppUpdater {
 
     fun clearCachedApk(context: Context) {
         File(context.cacheDir, CACHED_APK_NAME).delete()
+    }
+}
+
+class AppUpdatedReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        runCatching { AppUpdater.clearCachedApk(context) }
+        LogStore.info("Updater", "Spoticast actualizado correctamente.")
+        val app = context.applicationContext as? SpoticastApp ?: return
+        val s = app.preferences.settings.value
+        if (s.onboardingCompleted && s.hasApiKey && app.runtimeManager.isSoloistInstalled()) {
+            runCatching { SoloistService.start(context) }
+        }
     }
 }

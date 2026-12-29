@@ -667,7 +667,7 @@ class SoloistService : Service() {
         soloistProcess = null
         runCatching { proc.destroy() }
         runCatching {
-            if (!proc.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            if (!proc.waitFor(400, java.util.concurrent.TimeUnit.MILLISECONDS)) {
                 proc.destroyForcibly()
             }
         }

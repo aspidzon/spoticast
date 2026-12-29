@@ -551,23 +551,39 @@ fun SettingsScreen(
                             Text(u.status, style = MaterialTheme.typography.bodyMedium, color = SpotifyGreen)
                         }
                         if (u.confirmIntent != null) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 Button(
                                     onClick = {
                                         runCatching {
                                             val launchIntent = Intent(u.confirmIntent).apply {
                                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                if (context !is android.app.Activity) {
-                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                }
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                             }
-                                            context.startActivity(launchIntent)
+                                            context.applicationContext.startActivity(launchIntent)
                                         }
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
                                     shape = CircleShape,
                                 ) {
                                     Text(stringResource(R.string.settings_open_installer))
+                                }
+                                u.downloadUrl?.let { url ->
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                )
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                    ) {
+                                        Text(stringResource(R.string.settings_open_browser))
+                                    }
                                 }
                                 TextButton(onClick = { AppUpdater.reset() }) {
                                     Text(stringResource(R.string.common_cancel))
