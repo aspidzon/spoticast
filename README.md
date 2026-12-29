@@ -13,7 +13,7 @@ Sin root, sin Termux, sin cables raros y sin complicarte con la terminal. Solo i
 ## ¿Qué podés hacer con Spoticast?
 
 - **Música 24/7 incluso con la pantalla apagada:** dejalo enchufado a tus parlantes y manejá todo desde tu celular principal o tu PC.
-- **Pantalla "Sonando ahora" estilo Rusty:** fondo ambiental animado con los colores de la carátula, fundidos suaves entre tapas y controles grandes pensados para verse bien desde lejos.
+- **Pantalla "Sonando ahora" inspirado en Rusty:** fondo ambiental animado con los colores de la carátula, fundidos suaves entre tapas y controles grandes pensados para verse bien desde lejos.
 - **Modo reposo / reloj OLED:** cuando no suena nada se funde suavemente a un reloj minimalista negro puro (con leve movimiento para cuidar pantallas OLED).
 - **Notificación persistente con botón Detener:** siempre sabés cuándo Spoticast está activo y podés apagar todo con un toque.
 - **Actualizaciones desde la misma app:** revisa si hay una versión nueva en GitHub y te abre el instalador directo.
