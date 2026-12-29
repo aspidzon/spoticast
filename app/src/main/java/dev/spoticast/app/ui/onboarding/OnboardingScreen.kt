@@ -234,16 +234,15 @@ fun OnboardingScreen(
                 Brush.verticalGradient(
                     listOf(Color(0xFF0E1D15), VoidBlack, VoidBlack),
                 ),
-            ),
+            )
+            .spoticastSafeArea(defaultHorizontal = 24.dp, defaultVertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             modifier = Modifier
                 .widthIn(max = 560.dp)
                 .fillMaxSize()
-                .spoticastSafeArea()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Column {

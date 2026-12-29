@@ -191,13 +191,13 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(VoidBlack)
-            .spoticastSafeArea(),
+            .spoticastSafeArea(defaultHorizontal = 18.dp, defaultVertical = 12.dp),
     ) {
         // Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -218,7 +218,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 8.dp),
+                .padding(vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Service Status Card

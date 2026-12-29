@@ -33,6 +33,7 @@ import dev.spoticast.app.service.ServiceStateHolder
 import dev.spoticast.app.service.ServiceStatus
 import dev.spoticast.app.service.SoloistService
 import dev.spoticast.app.ui.components.CameraConnectWaveOverlay
+import dev.spoticast.app.ui.components.LocalFullscreenImmersive
 import dev.spoticast.app.ui.nowplaying.NowPlayingScreen
 import dev.spoticast.app.ui.onboarding.OnboardingScreen
 import dev.spoticast.app.ui.screensaver.ScreensaverOverlay
@@ -76,7 +77,10 @@ class MainActivity : ComponentActivity() {
                     buildLocalizedContext(baseContext, settings.appLanguage)
                 }
 
-                CompositionLocalProvider(LocalContext provides localizedContext) {
+                CompositionLocalProvider(
+                    LocalContext provides localizedContext,
+                    LocalFullscreenImmersive provides settings.fullscreenImmersive,
+                ) {
                     val needsOnboarding = !settings.onboardingCompleted ||
                         !settings.hasApiKey ||
                         !app.runtimeManager.isSoloistInstalled()

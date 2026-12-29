@@ -51,6 +51,7 @@ private fun resolveCameraOrigin(
                 cutout.boundingRectTop.takeIf { !it.isEmpty }
                     ?: cutout.boundingRectLeft.takeIf { !it.isEmpty }
                     ?: cutout.boundingRectRight.takeIf { !it.isEmpty }
+                    ?: cutout.boundingRectBottom.takeIf { !it.isEmpty }
                     ?: cutout.boundingRects.firstOrNull { !it.isEmpty }
             } else {
                 cutout.boundingRects.minByOrNull { it.top }?.takeIf { !it.isEmpty }

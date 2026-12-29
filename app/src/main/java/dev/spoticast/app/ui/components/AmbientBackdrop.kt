@@ -1,6 +1,8 @@
 package dev.spoticast.app.ui.components
 
 import android.graphics.Bitmap
+import android.os.Build
+import android.view.View
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -13,15 +15,18 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
@@ -29,6 +34,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.spoticast.app.ui.theme.VoidBlack
 import kotlin.math.PI
@@ -36,18 +47,215 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
- * Reserves space for display cutouts (like the Galaxy S10e top-right punch-hole camera),
- * status bars, and navigation bars, plus a small minimum top clearance even when immersive
- * mode hides system bars.
+ * Provided by MainActivity so safe-area calculation knows whether system bars are
+ * permanently hidden (immersive fullscreen) or permanently visible.
+ */
+val LocalFullscreenImmersive = compositionLocalOf { true }
+
+data class CutoutSafePadding(
+    val left: Dp,
+    val top: Dp,
+    val right: Dp,
+    val bottom: Dp,
+)
+
+/**
+ * Computes physical edge padding that leaves an exact 1:1 symmetric margin around the
+ * hardware camera cutout ONLY on the physical screen edge where the camera currently sits:
+ *  - Portrait (camera at top): top = rect.bottom + rect.top (equal space above & below camera).
+ *  - Landscape 90° CCW (camera at left): left = rect.right + rect.left, top = defaultVertical.
+ *  - Landscape 90° CW (camera at right): right = (winW - rect.left) + (winW - rect.right), top = defaultVertical.
+ *
+ * When immersive fullscreen is enabled, hidden status/navigation bars add 0 px so landscape
+ * never suffers a phantom top/bottom margin.
  */
 @Composable
-fun Modifier.spoticastSafeArea(): Modifier = this
-    .windowInsetsPadding(
-        WindowInsets.displayCutout
-            .union(WindowInsets.statusBars)
-            .union(WindowInsets.navigationBars),
+fun rememberSpoticastSafePadding(
+    defaultHorizontal: Dp = 20.dp,
+    defaultVertical: Dp = 12.dp,
+): CutoutSafePadding {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val config = LocalConfiguration.current
+    val immersive = LocalFullscreenImmersive.current
+
+    // Read Compose WindowInsets getters so snapshot state automatically invalidates on
+    // every orientation change (including 90° CCW <-> 90° CW landscape flips).
+    val cutoutInsets = WindowInsets.displayCutout
+    val cLeft = cutoutInsets.getLeft(density, LayoutDirection.Ltr)
+    val cTop = cutoutInsets.getTop(density)
+    val cRight = cutoutInsets.getRight(density, LayoutDirection.Ltr)
+    val cBottom = cutoutInsets.getBottom(density)
+
+    val statusTop = if (!immersive) WindowInsets.statusBars.getTop(density) else 0
+    val navLeft = if (!immersive) WindowInsets.navigationBars.getLeft(density, LayoutDirection.Ltr) else 0
+    val navRight = if (!immersive) WindowInsets.navigationBars.getRight(density, LayoutDirection.Ltr) else 0
+    val navBottom = if (!immersive) WindowInsets.navigationBars.getBottom(density) else 0
+
+    var layoutTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(view) {
+        val listener = View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, orr, ob ->
+            if ((r - l) != (orr - ol) || (b - t) != (ob - ot)) {
+                layoutTick++
+            }
+        }
+        view.addOnLayoutChangeListener(listener)
+        onDispose { view.removeOnLayoutChangeListener(listener) }
+    }
+
+    return remember(
+        cLeft,
+        cTop,
+        cRight,
+        cBottom,
+        statusTop,
+        navLeft,
+        navRight,
+        navBottom,
+        immersive,
+        config.orientation,
+        config.screenWidthDp,
+        config.screenHeightDp,
+        layoutTick,
+        density.density,
+        defaultHorizontal,
+        defaultVertical,
+    ) {
+        computeSymmetricSafePadding(
+            view = view,
+            density = density,
+            immersive = immersive,
+            statusTopPx = statusTop,
+            navLeftPx = navLeft,
+            navRightPx = navRight,
+            navBottomPx = navBottom,
+            defaultHorizontal = defaultHorizontal,
+            defaultVertical = defaultVertical,
+        )
+    }
+}
+
+private fun computeSymmetricSafePadding(
+    view: View,
+    density: Density,
+    immersive: Boolean,
+    statusTopPx: Int,
+    navLeftPx: Int,
+    navRightPx: Int,
+    navBottomPx: Int,
+    defaultHorizontal: Dp,
+    defaultVertical: Dp,
+): CutoutSafePadding {
+    val dm = view.resources.displayMetrics
+    val winW = if (view.width > 0) view.width else dm.widthPixels
+    val winH = if (view.height > 0) view.height else dm.heightPixels
+    val minFlushGapPx = with(density) { 8.dp.roundToPx() }
+
+    var cutoutLeftPx = 0
+    var cutoutTopPx = 0
+    var cutoutRightPx = 0
+    var cutoutBottomPx = 0
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val cutout = view.rootWindowInsets?.displayCutout
+            ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) view.display?.cutout else null
+
+        if (cutout != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val topR = cutout.boundingRectTop
+                if (!topR.isEmpty) {
+                    val edgeGap = topR.top.coerceAtLeast(0)
+                    val symGap = if (edgeGap > 0) edgeGap else minFlushGapPx
+                    cutoutTopPx = topR.bottom + symGap
+                }
+                val leftR = cutout.boundingRectLeft
+                if (!leftR.isEmpty) {
+                    val edgeGap = leftR.left.coerceAtLeast(0)
+                    val symGap = if (edgeGap > 0) edgeGap else minFlushGapPx
+                    cutoutLeftPx = leftR.right + symGap
+                }
+                val rightR = cutout.boundingRectRight
+                if (!rightR.isEmpty && winW > 0) {
+                    val edgeGap = (winW - rightR.right).coerceAtLeast(0)
+                    val symGap = if (edgeGap > 0) edgeGap else minFlushGapPx
+                    cutoutRightPx = (winW - rightR.left).coerceAtLeast(0) + symGap
+                }
+                val botR = cutout.boundingRectBottom
+                if (!botR.isEmpty && winH > 0) {
+                    val edgeGap = (winH - botR.bottom).coerceAtLeast(0)
+                    val symGap = if (edgeGap > 0) edgeGap else minFlushGapPx
+                    cutoutBottomPx = (winH - botR.top).coerceAtLeast(0) + symGap
+                }
+            } else {
+                for (r in cutout.boundingRects) {
+                    if (r.isEmpty) continue
+                    val dTop = r.top.coerceAtLeast(0)
+                    val dLeft = r.left.coerceAtLeast(0)
+                    val dRight = if (winW > 0) (winW - r.right).coerceAtLeast(0) else Int.MAX_VALUE
+                    val dBottom = if (winH > 0) (winH - r.bottom).coerceAtLeast(0) else Int.MAX_VALUE
+                    when (minOf(dTop, dLeft, dRight, dBottom)) {
+                        dTop -> {
+                            val symGap = if (dTop > 0) dTop else minFlushGapPx
+                            cutoutTopPx = maxOf(cutoutTopPx, r.bottom + symGap)
+                        }
+                        dLeft -> {
+                            val symGap = if (dLeft > 0) dLeft else minFlushGapPx
+                            cutoutLeftPx = maxOf(cutoutLeftPx, r.right + symGap)
+                        }
+                        dRight -> {
+                            val symGap = if (dRight > 0) dRight else minFlushGapPx
+                            cutoutRightPx = maxOf(cutoutRightPx, (winW - r.left).coerceAtLeast(0) + symGap)
+                        }
+                        else -> {
+                            val symGap = if (dBottom > 0) dBottom else minFlushGapPx
+                            cutoutBottomPx = maxOf(cutoutBottomPx, (winH - r.top).coerceAtLeast(0) + symGap)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val defHPx = with(density) { defaultHorizontal.roundToPx() }
+    val defVPx = with(density) { defaultVertical.roundToPx() }
+    val barExtraPx = with(density) { 6.dp.roundToPx() }
+
+    fun resolveEdge(cutoutPx: Int, barPx: Int, defaultPx: Int): Dp {
+        val barCleared = if (!immersive && barPx > 0) barPx + barExtraPx else 0
+        val px = if (cutoutPx > 0) {
+            maxOf(cutoutPx, barCleared)
+        } else {
+            maxOf(defaultPx, barCleared)
+        }
+        return with(density) { px.toDp() }
+    }
+
+    return CutoutSafePadding(
+        left = resolveEdge(cutoutLeftPx, navLeftPx, defHPx),
+        top = resolveEdge(cutoutTopPx, statusTopPx, defVPx),
+        right = resolveEdge(cutoutRightPx, navRightPx, defHPx),
+        bottom = resolveEdge(cutoutBottomPx, navBottomPx, defVPx),
     )
-    .padding(top = 12.dp)
+}
+
+/**
+ * Applies physical edge padding respecting only the edge where the camera cutout
+ * currently sits (with 1:1 symmetric distance around the camera), using clean
+ * [defaultHorizontal] / [defaultVertical] margins on all other edges.
+ */
+@Composable
+fun Modifier.spoticastSafeArea(
+    defaultHorizontal: Dp = 20.dp,
+    defaultVertical: Dp = 12.dp,
+): Modifier {
+    val safe = rememberSpoticastSafePadding(defaultHorizontal, defaultVertical)
+    return this.absolutePadding(
+        left = safe.left,
+        top = safe.top,
+        right = safe.right,
+        bottom = safe.bottom,
+    )
+}
 
 /**
  * Builds a silky-smooth ambient wash bitmap (inspired by Rusty's ArtworkProcessor):
