@@ -29,8 +29,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.SpeakerGroup
@@ -134,7 +137,8 @@ fun SpotifyConnectGuideAnimation(
                         .background(Color.White.copy(alpha = 0.18f)),
                 )
 
-                // Scene 0: Now Playing mini mockup on another phone
+                // Scene 0: Realistic Spotify mobile screen with bottom mini-player bar
+                // highlighting the Connect icon directly to the left of the green tick & Pause button
                 if (progress < 0.42f) {
                     val sceneAlpha = when {
                         progress < 0.32f -> 1f
@@ -143,129 +147,255 @@ fun SpotifyConnectGuideAnimation(
                     val pulseLocal = ((progress % 0.17f) / 0.17f)
                     val tapPhase = ((progress - 0.16f) / 0.14f).coerceIn(0f, 1f)
 
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .alpha(sceneAlpha)
-                            .padding(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 16.dp),
+                            .padding(top = 24.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
                     ) {
+                        // Subtle Spotify playlist / home list area
                         Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(horizontal = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            // Album art placeholder
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(Color(0xFF1F4E3D), Color(0xFF182F4F), Color(0xFF281E47)),
-                                        ),
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MusicNote,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.72f),
-                                    modifier = Modifier.size(48.dp),
-                                )
-                            }
-
-                            Spacer(Modifier.height(12.dp))
-
-                            // Track skeleton + Play button
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(width = 132.dp, height = 10.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = 0.85f)),
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .size(width = 88.dp, height = 8.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = 0.36f)),
-                                    )
-                                }
                                 Box(
                                     modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White),
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(Color(0xFF1F5F42), Color(0xFF183459)),
+                                            ),
+                                        ),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
-                                        Icons.Rounded.Pause,
+                                        imageVector = Icons.Rounded.MusicNote,
                                         contentDescription = null,
-                                        tint = Color(0xFF121212),
+                                        tint = Color.White.copy(alpha = 0.8f),
                                         modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 110.dp, height = 9.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.82f)),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 72.dp, height = 7.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.30f)),
                                     )
                                 }
                             }
 
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(2.dp))
 
-                            // Bottom bar with highlighted Spotify Connect icon
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = 64.dp, height = 4.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.25f)),
-                                )
-                                Box(
-                                    modifier = Modifier.size(44.dp),
-                                    contentAlignment = Alignment.Center,
+                            repeat(3) { rowIdx ->
+                                val active = rowIdx == 0
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    // Pulsing green ring
                                     Box(
                                         modifier = Modifier
-                                            .size(38.dp)
-                                            .scale(0.85f + pulseLocal * 0.55f)
-                                            .alpha((1f - pulseLocal) * 0.85f)
-                                            .clip(CircleShape)
-                                            .border(2.dp, SpotifyGreen, CircleShape),
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(
+                                                if (active) Color(0xFF285943) else Color.White.copy(alpha = 0.08f),
+                                            ),
                                     )
-                                    // Connect icon
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = if (active) 96.dp else 118.dp, height = 7.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (active) SpotifyGreen else Color.White.copy(alpha = 0.45f),
+                                                ),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = if (active) 68.dp else 80.dp, height = 6.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.White.copy(alpha = 0.22f)),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Spotify mini-player bar (Connect icon sits immediately left of green tick + Pause)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF1F352B)),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 8.dp, end = 6.dp, top = 6.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(SpotifyGreen.copy(alpha = 0.22f)),
+                                            .size(30.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(Color(0xFF2F6F52), Color(0xFF1A3150)),
+                                                ),
+                                            ),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.SpeakerGroup,
+                                            Icons.Rounded.MusicNote,
+                                            contentDescription = null,
+                                            tint = Color.White.copy(alpha = 0.8f),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.75f)
+                                                .height(7.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.White.copy(alpha = 0.9f)),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.48f)
+                                                .height(6.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.White.copy(alpha = 0.45f)),
+                                        )
+                                    }
+
+                                    // Right controls: [Connect (highlighted!)] [Green Tick] [Pause]
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.size(38.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .scale(0.85f + pulseLocal * 0.55f)
+                                                    .alpha((1f - pulseLocal) * 0.9f)
+                                                    .clip(CircleShape)
+                                                    .border(2.dp, SpotifyGreen, CircleShape),
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .background(SpotifyGreen.copy(alpha = 0.24f)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.SpeakerGroup,
+                                                    contentDescription = null,
+                                                    tint = SpotifyGreen,
+                                                    modifier = Modifier.size(17.dp),
+                                                )
+                                            }
+                                            if (progress > 0.16f && progress < 0.32f) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(20.dp)
+                                                        .scale(1.25f - tapPhase * 0.45f)
+                                                        .alpha(sin(tapPhase * PI).toFloat().coerceIn(0f, 1f))
+                                                        .clip(CircleShape)
+                                                        .background(Color.White.copy(alpha = 0.6f)),
+                                                )
+                                            }
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
                                             contentDescription = null,
                                             tint = SpotifyGreen,
                                             modifier = Modifier.size(19.dp),
                                         )
-                                    }
-                                    // Animated tap ripple
-                                    if (progress > 0.16f && progress < 0.32f) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .scale(1.2f - tapPhase * 0.45f)
-                                                .alpha(sin(tapPhase * PI).toFloat().coerceIn(0f, 1f))
-                                                .clip(CircleShape)
-                                                .background(Color.White.copy(alpha = 0.55f)),
+                                        Spacer(Modifier.width(2.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.Pause,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(21.dp),
                                         )
                                     }
                                 }
+
+                                // Thin progress line along the bottom edge of mini-player
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .fillMaxWidth()
+                                        .height(2.dp)
+                                        .background(Color.White.copy(alpha = 0.16f)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.42f)
+                                            .height(2.dp)
+                                            .background(Color.White.copy(alpha = 0.9f)),
+                                    )
+                                }
+                            }
+
+                            // Subtle bottom navigation bar
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Home,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Icon(
+                                    Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Icon(
+                                    Icons.Rounded.LibraryMusic,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(17.dp),
+                                )
                             }
                         }
                     }
