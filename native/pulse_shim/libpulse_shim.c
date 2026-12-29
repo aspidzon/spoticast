@@ -42,7 +42,7 @@
 
 #define VIRTUAL_SINK_INDEX       1u
 #define VIRTUAL_SINK_INPUT_INDEX 1u
-#define DEFAULT_TARGET_BUF_US    360000ULL /* 360ms target writable window */
+#define DEFAULT_TARGET_BUF_US    450000ULL /* 450ms target writable window (< 600ms AudioTrack buf) */
 
 /* ---------- Helpers ---------- */
 
@@ -477,6 +477,8 @@ struct pa_stream {
     int started_sent;
     int64_t write_index;
     int64_t read_index;
+    int64_t play_anchor_read_index;
+    uint64_t play_anchor_mono_us;
     uint64_t bytes_per_sec;
     uint64_t last_tick_mono_us;
     pa_timing_info timing;
@@ -742,20 +744,37 @@ pa_operation *pa_context_set_sink_input_volume(pa_context *c, uint32_t idx,
 
 /* ---------- Stream ---------- */
 
+static void stream_reanchor_locked(pa_stream *s) {
+    uint64_t now = now_mono_us();
+    s->play_anchor_mono_us = now;
+    s->play_anchor_read_index = s->read_index;
+    s->last_tick_mono_us = now;
+}
+
 static void stream_advance_clock_locked(pa_stream *s) {
     uint64_t now = now_mono_us();
-    if (s->last_tick_mono_us == 0) {
-        s->last_tick_mono_us = now;
+    if (s->play_anchor_mono_us == 0) {
+        stream_reanchor_locked(s);
         return;
     }
-    uint64_t dt_us = (now > s->last_tick_mono_us) ? (now - s->last_tick_mono_us) : 0;
     s->last_tick_mono_us = now;
     if (!s->corked && s->state == PA_STREAM_READY && s->bytes_per_sec > 0) {
-        int64_t consumed = (int64_t)((dt_us * s->bytes_per_sec) / 1000000ULL);
-        s->read_index += consumed;
-        if (s->read_index > s->write_index) {
+        uint64_t elapsed_us = (now > s->play_anchor_mono_us) ? (now - s->play_anchor_mono_us) : 0;
+        uint64_t whole_sec = elapsed_us / 1000000ULL;
+        uint64_t rem_us = elapsed_us % 1000000ULL;
+        int64_t delta = (int64_t)(whole_sec * s->bytes_per_sec +
+                                  (rem_us * s->bytes_per_sec) / 1000000ULL);
+        int64_t next_read = s->play_anchor_read_index + delta;
+        if (next_read >= s->write_index) {
             s->read_index = s->write_index;
+            s->play_anchor_mono_us = now;
+            s->play_anchor_read_index = s->read_index;
+        } else {
+            s->read_index = next_read;
         }
+    } else {
+        s->play_anchor_mono_us = now;
+        s->play_anchor_read_index = s->read_index;
     }
 }
 
@@ -969,7 +988,7 @@ int pa_stream_connect_playback(pa_stream *s, const char *dev,
     s->write_index = 0;
     s->read_index = 0;
     s->started_sent = 0;
-    s->last_tick_mono_us = now_mono_us();
+    stream_reanchor_locked(s);
     stream_update_timing_locked(s);
     pthread_mutex_unlock(&s->io_mu);
 
@@ -1047,6 +1066,7 @@ int pa_stream_write(pa_stream *s, const void *data, size_t nbytes,
     if (s->fd >= 0 && nbytes > 0) {
         stream_advance_clock_locked(s);
         if (send_frame(s->fd, OP_WRITE, data, (uint32_t)nbytes) != 0) {
+            fprintf(stderr, "[spoticast-pulse] send_frame failed: %s\n", strerror(errno));
             close(s->fd);
             s->fd = -1;
             rc = -1;
@@ -1087,6 +1107,7 @@ pa_operation *pa_stream_cork(pa_stream *s, int b,
     pthread_mutex_lock(&s->io_mu);
     stream_advance_clock_locked(s);
     s->corked = b ? 1 : 0;
+    stream_reanchor_locked(s);
     fprintf(stderr, "[spoticast-pulse] pa_stream_cork(%d)\n", s->corked);
     if (s->fd >= 0) {
         uint8_t payload[1] = { (uint8_t)s->corked };
@@ -1129,7 +1150,7 @@ pa_operation *pa_stream_flush(pa_stream *s,
     if (!s) return NULL;
     pthread_mutex_lock(&s->io_mu);
     s->read_index = s->write_index;
-    s->last_tick_mono_us = now_mono_us();
+    stream_reanchor_locked(s);
     s->started_sent = 0;
     if (s->fd >= 0) {
         send_frame(s->fd, OP_FLUSH, NULL, 0);

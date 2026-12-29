@@ -12,6 +12,8 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.system.Os
+import android.system.OsConstants
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat.MediaStyle
@@ -35,6 +37,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import kotlin.math.min
 
@@ -104,6 +107,9 @@ class SoloistService : Service() {
         createNotificationChannel()
         wsClient = SoloistWebSocketClient(serviceScope) { state ->
             ServiceStateHolder.updatePlayback(state)
+            if (state.wsConnected && state.loggedIn && state.volume in 0..100) {
+                app.preferences.setLastVolume(state.volume)
+            }
             updateNotification(state, ServiceStateHolder.snapshot.value)
         }
         ServiceStateHolder.commandClient = wsClient
@@ -205,7 +211,7 @@ class SoloistService : Service() {
     }
 
     private fun startBridges() {
-        audioBridge = AudioBridgeServer().also { it.start() }
+        audioBridge = AudioBridgeServer(this).also { it.start() }
         dnsBridge = DnsBridgeServer().also { it.start() }
     }
 
@@ -218,6 +224,7 @@ class SoloistService : Service() {
         supervisorJob = serviceScope.launch {
             var backoffMs = 2_000L
             var attempts = 0
+            var consecutiveFastCrashes = 0
 
             while (isActive && !manualStop) {
                 val settings = app.preferences.settings.value
@@ -248,6 +255,9 @@ class SoloistService : Service() {
                     break
                 }
 
+                // Clean up any orphan soloist process left behind after a previous SIGKILL
+                cleanupOrphanSoloist(env.dataDir)
+
                 // Clear stale ws discovery files before launching
                 runCatching { runtime.wsAddrFile.delete() }
                 runCatching { runtime.wsPortFile.delete() }
@@ -262,20 +272,32 @@ class SoloistService : Service() {
                     attempts = attempts,
                 )
 
-                val cmd = listOf(
-                    env.linkerFile.absolutePath,
-                    "--inhibit-cache",
-                    "--library-path",
-                    env.libraryPathDir.absolutePath,
-                    env.soloistBinary.absolutePath,
-                    "--device-name", deviceName,
-                    "--api-key", apiKey,
-                    "--data-dir", env.dataDir.absolutePath,
-                    "--cache-dir", env.cacheDir.absolutePath,
-                    "--ws", "127.0.0.1:0",
-                    "--integrator-name", "spoticast-android",
-                    "--verbose",
-                )
+                val cmd = buildList {
+                    add(env.linkerFile.absolutePath)
+                    add("--inhibit-cache")
+                    add("--library-path")
+                    add(env.libraryPathDir.absolutePath)
+                    add(env.soloistBinary.absolutePath)
+                    add("--device-name")
+                    add(deviceName)
+                    add("--api-key")
+                    add(apiKey)
+                    add("--data-dir")
+                    add(env.dataDir.absolutePath)
+                    add("--cache-dir")
+                    add(env.cacheDir.absolutePath)
+                    add("--ws")
+                    add("127.0.0.1:0")
+                    add("--initial-volume")
+                    add(settings.lastVolume.coerceIn(0, 100).toString())
+                    add("--volume-normalization")
+                    add(settings.volumeNormalization)
+                    add("--integrator-name")
+                    add("spoticast-android")
+                    if (settings.verboseLogs) {
+                        add("--verbose")
+                    }
+                }
 
                 val pb = ProcessBuilder(cmd)
                 pb.directory(env.dataDir)
@@ -376,6 +398,22 @@ class SoloistService : Service() {
                     break
                 }
 
+                if (uptimeMs < 5_000L) {
+                    consecutiveFastCrashes++
+                } else {
+                    consecutiveFastCrashes = 0
+                }
+                if (consecutiveFastCrashes >= MAX_FAST_CRASHES) {
+                    setStatus(
+                        ServiceStatus.ERROR,
+                        "Soloist falló $MAX_FAST_CRASHES veces seguidas al iniciar. Revisa los logs o actualiza el binario.",
+                        exitCode = exitCode,
+                        attempts = attempts,
+                    )
+                    LogStore.error("Supervisor", "Detenido auto-reinicio tras $MAX_FAST_CRASHES fallos rápidos consecutivos.")
+                    break
+                }
+
                 attempts = if (uptimeMs > 30_000L) {
                     backoffMs = 2_000L
                     1
@@ -410,6 +448,37 @@ class SoloistService : Service() {
         )
         ServiceStateHolder.updateSnapshot { next }
         updateNotification(ServiceStateHolder.playback.value, next)
+    }
+
+    private fun cleanupOrphanSoloist(dataDir: File) {
+        val pidFile = File(dataDir, "soloist.pid")
+        if (!pidFile.exists()) return
+        val pid = runCatching { pidFile.readText().trim().toIntOrNull() }.getOrNull()
+        val myPid = android.os.Process.myPid()
+        if (pid == null || pid <= 1 || pid == myPid) {
+            runCatching { pidFile.delete() }
+            return
+        }
+        val procDir = File("/proc/$pid")
+        if (!procDir.exists()) {
+            runCatching { pidFile.delete() }
+            return
+        }
+        val cmdline = runCatching {
+            File(procDir, "cmdline").readBytes().toString(Charsets.UTF_8).replace('\u0000', ' ')
+        }.getOrDefault("")
+        if (cmdline.contains("soloist") || cmdline.contains("libglibc_ld.so")) {
+            runCatching { Os.kill(pid, OsConstants.SIGTERM) }
+            val deadline = System.currentTimeMillis() + 500L
+            while (procDir.exists() && System.currentTimeMillis() < deadline) {
+                runCatching { Thread.sleep(50L) }
+            }
+            if (procDir.exists()) {
+                runCatching { Os.kill(pid, OsConstants.SIGKILL) }
+            }
+            LogStore.warn("Supervisor", "Eliminado proceso soloist huérfano (pid=$pid)")
+        }
+        runCatching { pidFile.delete() }
     }
 
     private fun stopSoloistProcess() {
@@ -525,6 +594,7 @@ class SoloistService : Service() {
         const val CHANNEL_ID = "spoticast_playback"
         const val NOTIFICATION_ID = 1001
         const val EXIT_CODE_EXPIRED = 10
+        private const val MAX_FAST_CRASHES = 5
 
         const val ACTION_START = "dev.spoticast.app.action.START"
         const val ACTION_STOP = "dev.spoticast.app.action.STOP"

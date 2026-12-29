@@ -21,6 +21,9 @@ data class AppSettings(
     val screensaverEnabled: Boolean = true,
     val screensaverTimeoutSec: Int = 30,
     val oledBlackScreensaver: Boolean = true,
+    val verboseLogs: Boolean = false,
+    val volumeNormalization: String = "auto", // auto | off | quiet | normal | loud
+    val lastVolume: Int = 50,
     val installedSoloistVersion: String? = null,
     val installedSoloistAbi: String? = null,
     val hasApiKey: Boolean = false,
@@ -83,6 +86,10 @@ class AppPreferences(private val context: Context) {
             screensaverEnabled = prefs.getBoolean(KEY_SCREENSAVER_ENABLED, true),
             screensaverTimeoutSec = prefs.getInt(KEY_SCREENSAVER_TIMEOUT, 30),
             oledBlackScreensaver = prefs.getBoolean(KEY_OLED_BLACK, true),
+            verboseLogs = prefs.getBoolean(KEY_VERBOSE_LOGS, false),
+            volumeNormalization = prefs.getString(KEY_VOLUME_NORM, "auto")
+                ?.takeIf { it in VALID_NORM_MODES } ?: "auto",
+            lastVolume = prefs.getInt(KEY_LAST_VOLUME, 50).coerceIn(0, 100),
             installedSoloistVersion = prefs.getString(KEY_SOLOIST_VERSION, null),
             installedSoloistAbi = prefs.getString(KEY_SOLOIST_ABI, null),
             hasApiKey = !apiKey.isNullOrBlank(),
@@ -149,6 +156,24 @@ class AppPreferences(private val context: Context) {
         refresh()
     }
 
+    fun setVerboseLogs(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_VERBOSE_LOGS, enabled).apply()
+        refresh()
+    }
+
+    fun setVolumeNormalization(mode: String) {
+        val safe = if (mode in VALID_NORM_MODES) mode else "auto"
+        prefs.edit().putString(KEY_VOLUME_NORM, safe).apply()
+        refresh()
+    }
+
+    fun setLastVolume(volume: Int) {
+        val safe = volume.coerceIn(0, 100)
+        if (prefs.getInt(KEY_LAST_VOLUME, -1) == safe) return
+        prefs.edit().putInt(KEY_LAST_VOLUME, safe).apply()
+        refresh()
+    }
+
     fun setInstalledSoloistInfo(version: String?, abi: String?) {
         prefs.edit()
             .putString(KEY_SOLOIST_VERSION, version)
@@ -171,7 +196,12 @@ class AppPreferences(private val context: Context) {
         private const val KEY_SCREENSAVER_ENABLED = "screensaver_enabled"
         private const val KEY_SCREENSAVER_TIMEOUT = "screensaver_timeout_sec"
         private const val KEY_OLED_BLACK = "oled_black_screensaver"
+        private const val KEY_VERBOSE_LOGS = "verbose_logs"
+        private const val KEY_VOLUME_NORM = "volume_normalization"
+        private const val KEY_LAST_VOLUME = "last_volume"
         private const val KEY_SOLOIST_VERSION = "installed_soloist_version"
         private const val KEY_SOLOIST_ABI = "installed_soloist_abi"
+
+        private val VALID_NORM_MODES = setOf("auto", "off", "quiet", "normal", "loud")
     }
 }

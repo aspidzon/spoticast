@@ -13,6 +13,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -90,6 +92,7 @@ import dev.spoticast.app.ui.theme.VoidBlack
 import dev.spoticast.app.ui.theme.WarningAmber
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     app: SpoticastApp,
@@ -289,6 +292,41 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(4.dp))
+                Text(
+                    "Normalización de volumen (--volume-normalization)",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = TextPrimary,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(
+                        "auto" to "Auto",
+                        "off" to "Off",
+                        "quiet" to "Suave",
+                        "normal" to "Normal",
+                        "loud" to "Alto",
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = settings.volumeNormalization == mode,
+                            onClick = {
+                                if (settings.volumeNormalization != mode) {
+                                    app.preferences.setVolumeNormalization(mode)
+                                    SoloistService.restart(context)
+                                    Toast.makeText(
+                                        context,
+                                        "Normalización: $label (reiniciando servicio)",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
                 if (isUpdating) {
                     LinearProgressIndicator(
                         progress = { updateProgress },
@@ -372,6 +410,15 @@ fun SettingsScreen(
                     checked = settings.oledBlackScreensaver,
                     onCheckedChange = { app.preferences.setOledBlackScreensaver(it) },
                 )
+                ToggleRow(
+                    title = "Logs detallados (--verbose)",
+                    subtitle = "Actívalo solo para depurar; desactivado conserva horas de errores y eventos de audio",
+                    checked = settings.verboseLogs,
+                    onCheckedChange = {
+                        app.preferences.setVerboseLogs(it)
+                        Toast.makeText(context, "Reinicia el servicio para aplicar --verbose", Toast.LENGTH_SHORT).show()
+                    },
+                )
                 OutlinedButton(
                     onClick = {
                         runCatching {
@@ -396,22 +443,30 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("Spoticast Logs", LogStore.exportAsText()))
-                            Toast.makeText(context, "Logs copiados al portapapeles", Toast.LENGTH_SHORT).show()
+                            cm.setPrimaryClip(ClipData.newPlainText("Spoticast Logs", LogStore.exportLastAsText(200)))
+                            Toast.makeText(context, "Últimas 200 líneas copiadas", Toast.LENGTH_SHORT).show()
                         },
                         shape = RoundedCornerShape(10.dp),
                     ) {
                         Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Copiar logs")
+                        Text("Copiar últimos 200")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Spoticast Logs", LogStore.exportAsText()))
+                            Toast.makeText(context, "Todos los logs copiados", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("Todo")
                     }
                     OutlinedButton(
                         onClick = { LogStore.clear() },
                         shape = RoundedCornerShape(10.dp),
                     ) {
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Limpiar")
                     }
                 }
 

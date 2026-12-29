@@ -41,4 +41,38 @@ class AudioProtocolTest {
         assertEquals((-32767).toShort(), pcm16[2])
         assertEquals(32767.toShort(), pcm16[3])
     }
+
+    @Test
+    fun sanitizesNonFiniteAndAppliesStereoFadeInRamp() {
+        val samples = floatArrayOf(
+            Float.NaN, Float.POSITIVE_INFINITY,
+            0.5f, -0.5f,
+            2.0f, -2.0f,
+            0.8f, -0.4f,
+            0.6f, -0.6f,
+        )
+        val updated = AudioProtocol.sanitizeAndFadeInFloat(
+            samples = samples,
+            count = samples.size,
+            channels = 2,
+            fadeFramesDone = 0,
+            fadeTotalFrames = 4,
+        )
+        assertEquals(4, updated)
+        // Frame 0: NaN/Inf sanitized to 0, gain 0/4
+        assertEquals(0f, samples[0], 0.0001f)
+        assertEquals(0f, samples[1], 0.0001f)
+        // Frame 1: gain 1/4 = 0.25
+        assertEquals(0.125f, samples[2], 0.0001f)
+        assertEquals(-0.125f, samples[3], 0.0001f)
+        // Frame 2: clamped to +/-1, gain 2/4 = 0.5
+        assertEquals(0.5f, samples[4], 0.0001f)
+        assertEquals(-0.5f, samples[5], 0.0001f)
+        // Frame 3: gain 3/4 = 0.75
+        assertEquals(0.6f, samples[6], 0.0001f)
+        assertEquals(-0.3f, samples[7], 0.0001f)
+        // Frame 4: fade complete, gain 1.0
+        assertEquals(0.6f, samples[8], 0.0001f)
+        assertEquals(-0.6f, samples[9], 0.0001f)
+    }
 }

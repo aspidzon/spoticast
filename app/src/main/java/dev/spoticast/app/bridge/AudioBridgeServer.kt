@@ -1,7 +1,10 @@
 package dev.spoticast.app.bridge
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import dev.spoticast.app.runtime.LogStore
 import java.io.BufferedInputStream
@@ -16,6 +19,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 
 /**
@@ -76,17 +80,73 @@ object AudioProtocol {
         }
         return out
     }
+
+    /**
+     * Replaces non-finite samples (NaN/Inf) with 0, clamps to [-1, 1], and applies
+     * a smooth linear fade-in across the first [fadeTotalFrames] frames to avoid
+     * start-of-track pop/click transients. Returns the updated fadeFramesDone count.
+     */
+    fun sanitizeAndFadeInFloat(
+        samples: FloatArray,
+        count: Int,
+        channels: Int,
+        fadeFramesDone: Int,
+        fadeTotalFrames: Int,
+    ): Int {
+        val ch = channels.coerceAtLeast(1)
+        var done = fadeFramesDone
+        val total = fadeTotalFrames.coerceAtLeast(0)
+        var i = 0
+        while (i < count) {
+            val gain = if (total > 0 && done < total) {
+                done.toFloat() / total.toFloat()
+            } else {
+                1f
+            }
+            var c = 0
+            while (c < ch && (i + c) < count) {
+                val raw = samples[i + c]
+                val safe = if (raw.isFinite()) raw.coerceIn(-1f, 1f) else 0f
+                samples[i + c] = safe * gain
+                c++
+            }
+            if (done < total) done++
+            i += ch
+        }
+        return done
+    }
 }
 
 /**
  * Local loopback TCP server receiving PCM frames and stream commands from
- * our C libpulse.so.0 shim and playing directly through Android AudioTrack
- * with a deep ~600 ms buffer to prevent micro-stutters on older hardware.
+ * our C libpulse.so.0 shim and playing directly through a persistent Android
+ * AudioTrack (~600 ms buffer) to eliminate DAC power-cycle pops between tracks
+ * and automatically recover from AudioTrack errors (e.g. ERROR_DEAD_OBJECT).
  */
-class AudioBridgeServer : Closeable {
+class AudioBridgeServer(context: Context) : Closeable {
+    private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val serverSocket = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
     private val executor = Executors.newCachedThreadPool()
     private val running = AtomicBoolean(true)
+    private val sessionCounter = AtomicLong(0L)
+
+    private val trackLock = Any()
+    private var sharedTrack: AudioTrack? = null
+    private var sharedSpec: AudioProtocol.OpenSpec? = null
+    private var sharedUseFloat: Boolean = true
+    private var currentGain: Float = 1.0f
+
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            -> LogStore.info("AudioBridge", "AudioFocus perdido ($change)")
+            AudioManager.AUDIOFOCUS_GAIN ->
+                LogStore.info("AudioBridge", "AudioFocus recuperado")
+        }
+    }
 
     val port: Int get() = serverSocket.localPort
 
@@ -101,9 +161,10 @@ class AudioBridgeServer : Closeable {
                     val client = serverSocket.accept()
                     client.tcpNoDelay = true
                     client.receiveBufferSize = 512 * 1024
+                    val sid = sessionCounter.incrementAndGet()
                     activeClient?.let { runCatching { it.close() } }
                     activeClient = client
-                    executor.execute { handleClient(client) }
+                    executor.execute { handleClient(client, sid) }
                 } catch (_: SocketException) {
                     if (running.get()) {
                         LogStore.warn("AudioBridge", "Socket cerrado inesperadamente")
@@ -118,12 +179,14 @@ class AudioBridgeServer : Closeable {
         }
     }
 
-    private fun handleClient(socket: Socket) {
-        var track: AudioTrack? = null
-        var useFloatTrack = true
-        var paFormat = AudioProtocol.PA_SAMPLE_FLOAT32LE
+    private fun isCurrentSession(sid: Long): Boolean =
+        running.get() && sessionCounter.get() == sid
+
+    private fun handleClient(socket: Socket, sid: Long) {
+        var sessionSpec: AudioProtocol.OpenSpec? = null
         var corked = true
-        var currentGain = 1.0f
+        var fadeFramesDone = 0
+        var fadeTotalFrames = 0
         var floatScratch = FloatArray(0)
         var shortScratch = ShortArray(0)
 
@@ -149,113 +212,281 @@ class AudioBridgeServer : Closeable {
                     input.readFully(payloadBuf, 0, len)
                 }
 
+                if (!isCurrentSession(sid)) {
+                    break
+                }
+
                 when (op) {
                     AudioProtocol.OP_OPEN -> {
                         val spec = AudioProtocol.parseOpenPayload(payloadBuf.copyOfRange(0, len))
-                        paFormat = spec.paFormat
-                        releaseTrack(track)
-                        val created = createAudioTrack(spec)
-                        track = created.first
-                        useFloatTrack = created.second
-                        track.setVolume(currentGain)
+                        sessionSpec = spec
                         corked = true
-                        LogStore.info(
-                            "AudioBridge",
-                            "Stream abierto: ${spec.sampleRate} Hz · ${spec.channels}ch · " +
-                                "fmt=${spec.paFormat} -> AudioTrack(${if (useFloatTrack) "PCM_FLOAT" else "PCM_16BIT"})",
-                        )
+                        fadeFramesDone = 0
+                        fadeTotalFrames = (spec.sampleRate * FADE_IN_MS) / 1000
+
+                        synchronized(trackLock) {
+                            val existing = sharedTrack
+                            val reused = existing != null &&
+                                sharedSpec == spec &&
+                                existing.state == AudioTrack.STATE_INITIALIZED
+                            if (reused) {
+                                pauseAndFlushLocked(existing!!)
+                                existing.setVolume(currentGain)
+                                LogStore.info(
+                                    "AudioBridge",
+                                    "Reutilizando AudioTrack: ${spec.sampleRate} Hz · ${spec.channels}ch · fmt=${spec.paFormat}",
+                                )
+                            } else {
+                                releaseTrackLocked(existing)
+                                val created = createAudioTrack(spec)
+                                sharedTrack = created.first
+                                sharedUseFloat = created.second
+                                sharedSpec = spec
+                                created.first.setVolume(currentGain)
+                                LogStore.info(
+                                    "AudioBridge",
+                                    "Stream abierto: ${spec.sampleRate} Hz · ${spec.channels}ch · " +
+                                        "fmt=${spec.paFormat} -> AudioTrack(${if (sharedUseFloat) "PCM_FLOAT" else "PCM_16BIT"})",
+                                )
+                            }
+                        }
                     }
 
                     AudioProtocol.OP_WRITE -> {
-                        val activeTrack = track ?: continue
+                        val spec = sessionSpec ?: continue
                         if (len == 0) continue
-                        if (!corked && activeTrack.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                            runCatching { activeTrack.play() }
+
+                        val wroteOk = writeChunkWithRecovery(
+                            sid = sid,
+                            spec = spec,
+                            payloadBuf = payloadBuf,
+                            len = len,
+                            corked = corked,
+                            fadeFramesDone = fadeFramesDone,
+                            fadeTotalFrames = fadeTotalFrames,
+                            floatScratchProvider = { size ->
+                                if (floatScratch.size < size) floatScratch = FloatArray(size)
+                                floatScratch
+                            },
+                            shortScratchProvider = { size ->
+                                if (shortScratch.size < size) shortScratch = ShortArray(size)
+                                shortScratch
+                            },
+                        ) { newDone ->
+                            fadeFramesDone = newDone
                         }
-                        when {
-                            paFormat == AudioProtocol.PA_SAMPLE_FLOAT32LE && useFloatTrack -> {
-                                val sampleCount = len / 4
-                                if (floatScratch.size < sampleCount) floatScratch = FloatArray(sampleCount)
-                                ByteBuffer.wrap(payloadBuf, 0, sampleCount * 4)
-                                    .order(ByteOrder.LITTLE_ENDIAN)
-                                    .asFloatBuffer()
-                                    .get(floatScratch, 0, sampleCount)
-                                activeTrack.write(floatScratch, 0, sampleCount, AudioTrack.WRITE_BLOCKING)
-                            }
-                            paFormat == AudioProtocol.PA_SAMPLE_FLOAT32LE && !useFloatTrack -> {
-                                val sampleCount = len / 4
-                                if (floatScratch.size < sampleCount) floatScratch = FloatArray(sampleCount)
-                                if (shortScratch.size < sampleCount) shortScratch = ShortArray(sampleCount)
-                                ByteBuffer.wrap(payloadBuf, 0, sampleCount * 4)
-                                    .order(ByteOrder.LITTLE_ENDIAN)
-                                    .asFloatBuffer()
-                                    .get(floatScratch, 0, sampleCount)
-                                for (i in 0 until sampleCount) {
-                                    shortScratch[i] = (floatScratch[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
-                                }
-                                activeTrack.write(shortScratch, 0, sampleCount, AudioTrack.WRITE_BLOCKING)
-                            }
-                            paFormat == AudioProtocol.PA_SAMPLE_S16LE -> {
-                                activeTrack.write(payloadBuf, 0, len, AudioTrack.WRITE_BLOCKING)
-                            }
-                            paFormat == AudioProtocol.PA_SAMPLE_S32LE -> {
-                                val samples = AudioProtocol.s32LeToFloatArray(payloadBuf, len)
-                                if (useFloatTrack) {
-                                    activeTrack.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
-                                } else {
-                                    val s16 = AudioProtocol.floatToPcm16(samples)
-                                    activeTrack.write(s16, 0, s16.size, AudioTrack.WRITE_BLOCKING)
-                                }
-                            }
-                            else -> {
-                                activeTrack.write(payloadBuf, 0, len, AudioTrack.WRITE_BLOCKING)
-                            }
-                        }
+                        if (!wroteOk && !isCurrentSession(sid)) break
                     }
 
                     AudioProtocol.OP_CORK -> {
                         corked = len > 0 && payloadBuf[0].toInt() != 0
-                        track?.let { t ->
-                            runCatching {
-                                if (corked) {
-                                    if (t.playState == AudioTrack.PLAYSTATE_PLAYING) t.pause()
-                                } else {
-                                    if (t.playState != AudioTrack.PLAYSTATE_PLAYING) t.play()
+                        if (!corked) {
+                            requestAudioFocus()
+                            fadeFramesDone = 0
+                        }
+                        synchronized(trackLock) {
+                            if (isCurrentSession(sid)) {
+                                sharedTrack?.let { t ->
+                                    runCatching {
+                                        if (corked) {
+                                            if (t.playState == AudioTrack.PLAYSTATE_PLAYING) t.pause()
+                                        } else {
+                                            if (t.playState != AudioTrack.PLAYSTATE_PLAYING) t.play()
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
 
                     AudioProtocol.OP_FLUSH -> {
-                        track?.let { t ->
-                            runCatching {
-                                t.pause()
-                                t.flush()
-                                if (!corked) t.play()
+                        fadeFramesDone = 0
+                        synchronized(trackLock) {
+                            if (isCurrentSession(sid)) {
+                                sharedTrack?.let { t ->
+                                    runCatching {
+                                        pauseAndFlushLocked(t)
+                                        if (!corked) t.play()
+                                    }
+                                }
                             }
                         }
                     }
 
                     AudioProtocol.OP_VOLUME -> {
                         if (len >= 4) {
-                            currentGain = AudioProtocol.parseVolumeGain(payloadBuf.copyOfRange(0, 4))
-                            track?.setVolume(currentGain)
+                            val gain = AudioProtocol.parseVolumeGain(payloadBuf.copyOfRange(0, 4))
+                            synchronized(trackLock) {
+                                if (isCurrentSession(sid)) {
+                                    currentGain = gain
+                                    sharedTrack?.setVolume(currentGain)
+                                }
+                            }
                         }
                     }
 
                     AudioProtocol.OP_CLOSE -> {
-                        releaseTrack(track)
-                        track = null
+                        synchronized(trackLock) {
+                            if (isCurrentSession(sid)) {
+                                // Keep AudioTrack alive (paused & flushed) to avoid DAC pop on next track
+                                sharedTrack?.let { pauseAndFlushLocked(it) }
+                            }
+                        }
+                        sessionSpec = null
                     }
                 }
             }
         } catch (e: Exception) {
-            if (running.get() && e !is SocketException) {
+            if (running.get() && isCurrentSession(sid) && e !is SocketException) {
                 LogStore.warn("AudioBridge", "Sesión de audio cerrada: ${e.message}")
             }
         } finally {
-            releaseTrack(track)
+            synchronized(trackLock) {
+                if (isCurrentSession(sid)) {
+                    sharedTrack?.let { pauseAndFlushLocked(it) }
+                }
+            }
             runCatching { socket.close() }
+        }
+    }
+
+    private fun writeChunkWithRecovery(
+        sid: Long,
+        spec: AudioProtocol.OpenSpec,
+        payloadBuf: ByteArray,
+        len: Int,
+        corked: Boolean,
+        fadeFramesDone: Int,
+        fadeTotalFrames: Int,
+        floatScratchProvider: (Int) -> FloatArray,
+        shortScratchProvider: (Int) -> ShortArray,
+        onFadeUpdated: (Int) -> Unit,
+    ): Boolean {
+        for (attempt in 0..1) {
+            val track: AudioTrack
+            val useFloat: Boolean
+            synchronized(trackLock) {
+                if (!isCurrentSession(sid)) return false
+                val existing = sharedTrack ?: return false
+                track = existing
+                useFloat = sharedUseFloat
+                if (!corked && track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    runCatching { track.play() }
+                }
+            }
+
+            var nextFadeDone = fadeFramesDone
+            val written = when {
+                spec.paFormat == AudioProtocol.PA_SAMPLE_FLOAT32LE && useFloat -> {
+                    val sampleCount = len / 4
+                    val floatScratch = floatScratchProvider(sampleCount)
+                    ByteBuffer.wrap(payloadBuf, 0, sampleCount * 4)
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                        .asFloatBuffer()
+                        .get(floatScratch, 0, sampleCount)
+                    nextFadeDone = AudioProtocol.sanitizeAndFadeInFloat(
+                        floatScratch,
+                        sampleCount,
+                        spec.channels,
+                        if (attempt == 0) fadeFramesDone else 0,
+                        fadeTotalFrames,
+                    )
+                    track.write(floatScratch, 0, sampleCount, AudioTrack.WRITE_BLOCKING)
+                }
+                spec.paFormat == AudioProtocol.PA_SAMPLE_FLOAT32LE && !useFloat -> {
+                    val sampleCount = len / 4
+                    val floatScratch = floatScratchProvider(sampleCount)
+                    val shortScratch = shortScratchProvider(sampleCount)
+                    ByteBuffer.wrap(payloadBuf, 0, sampleCount * 4)
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                        .asFloatBuffer()
+                        .get(floatScratch, 0, sampleCount)
+                    nextFadeDone = AudioProtocol.sanitizeAndFadeInFloat(
+                        floatScratch,
+                        sampleCount,
+                        spec.channels,
+                        if (attempt == 0) fadeFramesDone else 0,
+                        fadeTotalFrames,
+                    )
+                    for (i in 0 until sampleCount) {
+                        shortScratch[i] = (floatScratch[i] * 32767f).toInt().toShort()
+                    }
+                    track.write(shortScratch, 0, sampleCount, AudioTrack.WRITE_BLOCKING)
+                }
+                spec.paFormat == AudioProtocol.PA_SAMPLE_S16LE -> {
+                    track.write(payloadBuf, 0, len, AudioTrack.WRITE_BLOCKING)
+                }
+                spec.paFormat == AudioProtocol.PA_SAMPLE_S32LE -> {
+                    val samples = AudioProtocol.s32LeToFloatArray(payloadBuf, len)
+                    nextFadeDone = AudioProtocol.sanitizeAndFadeInFloat(
+                        samples,
+                        samples.size,
+                        spec.channels,
+                        if (attempt == 0) fadeFramesDone else 0,
+                        fadeTotalFrames,
+                    )
+                    if (useFloat) {
+                        track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
+                    } else {
+                        val s16 = AudioProtocol.floatToPcm16(samples)
+                        track.write(s16, 0, s16.size, AudioTrack.WRITE_BLOCKING)
+                    }
+                }
+                else -> {
+                    track.write(payloadBuf, 0, len, AudioTrack.WRITE_BLOCKING)
+                }
+            }
+
+            if (written >= 0) {
+                onFadeUpdated(nextFadeDone)
+                return true
+            }
+
+            LogStore.warn("AudioBridge", "AudioTrack write error ($written), recreando AudioTrack...")
+            if (attempt == 0) {
+                synchronized(trackLock) {
+                    if (!isCurrentSession(sid)) return false
+                    releaseTrackLocked(sharedTrack)
+                    val recreated = createAudioTrack(spec)
+                    sharedTrack = recreated.first
+                    sharedUseFloat = recreated.second
+                    sharedSpec = spec
+                    recreated.first.setVolume(currentGain)
+                    if (!corked) {
+                        runCatching { recreated.first.play() }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun requestAudioFocus() {
+        runCatching {
+            if (audioFocusRequest == null) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+                audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(true)
+                    .setOnAudioFocusChangeListener(focusChangeListener)
+                    .build()
+            }
+            audioFocusRequest?.let { req ->
+                audioManager.requestAudioFocus(req)
+            }
+        }.onFailure {
+            LogStore.warn("AudioBridge", "No se pudo solicitar AudioFocus: ${it.message}")
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        runCatching {
+            audioFocusRequest?.let { req ->
+                audioManager.abandonAudioFocusRequest(req)
+            }
         }
     }
 
@@ -320,7 +551,16 @@ class AudioBridgeServer : Closeable {
         return track16 to false
     }
 
-    private fun releaseTrack(track: AudioTrack?) {
+    private fun pauseAndFlushLocked(track: AudioTrack) {
+        runCatching {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                track.pause()
+            }
+            track.flush()
+        }
+    }
+
+    private fun releaseTrackLocked(track: AudioTrack?) {
         if (track == null) return
         runCatching {
             if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
@@ -334,8 +574,19 @@ class AudioBridgeServer : Closeable {
 
     override fun close() {
         running.set(false)
+        sessionCounter.incrementAndGet()
         activeClient?.let { runCatching { it.close() } }
+        synchronized(trackLock) {
+            releaseTrackLocked(sharedTrack)
+            sharedTrack = null
+            sharedSpec = null
+        }
+        abandonAudioFocus()
         runCatching { serverSocket.close() }
         executor.shutdownNow()
+    }
+
+    companion object {
+        private const val FADE_IN_MS = 12
     }
 }

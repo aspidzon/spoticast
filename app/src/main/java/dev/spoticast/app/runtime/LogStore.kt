@@ -46,4 +46,13 @@ object LogStore {
     }
 
     fun exportAsText(): String = _lines.value.joinToString("\n")
+
+    fun exportLastAsText(maxLines: Int = 200): String {
+        val current = _lines.value
+        return if (current.size <= maxLines) {
+            current.joinToString("\n")
+        } else {
+            current.takeLast(maxLines).joinToString("\n")
+        }
+    }
 }
