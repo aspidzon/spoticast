@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -31,24 +33,43 @@ jobs:
           yes | "${SDKM}" --licenses >/dev/null 2>&1 || true
           "${SDKM}" "platform-tools" "platforms;android-36" "build-tools;35.0.0"
 
+      - name: Decode persistent release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${KEYSTORE_B64}" ]; then
+            printf '%s' "${KEYSTORE_B64}" | base64 -d > /tmp/spoticast-release.jks
+            echo "SIGNING_KEYSTORE_FILE=/tmp/spoticast-release.jks" >> "${GITHUB_ENV}"
+          fi
+
       - name: Build Android-patched glibc runtime and C shims
         run: sudo bash scripts/build_runtime.sh
 
-      - name: Run unit tests and assemble debug APKs
+      - name: Run unit tests and assemble signed release APKs
+        env:
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleDebug --no-daemon
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: spoticast-apks
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/release/Spoticast-*.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release on tag push
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: app/build/outputs/apk/debug/*.apk
+          name: Spoticast ${{ github.ref_name }}
+          files: app/build/outputs/apk/release/Spoticast-*.apk
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f /tmp/spoticast-release.jks

@@ -75,36 +75,36 @@ Esto genera los archivos en `app/src/main/jniLibs/arm64-v8a/` y `app/src/main/jn
 ```powershell
 # Windows
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
-.\gradlew.bat testDebugUnitTest assembleDebug
+.\gradlew.bat testDebugUnitTest assembleRelease
 ```
 
 ```bash
 # Linux / macOS
-./gradlew testDebugUnitTest assembleDebug
+./gradlew testDebugUnitTest assembleRelease
 ```
 
-Los APKs generados quedan en `app/build/outputs/apk/debug/`:
-- `app-arm64-v8a-debug.apk` (celulares/tablets modernos 64-bit)
-- `app-armeabi-v7a-debug.apk` (celulares/tablets viejos 32-bit)
-- `app-universal-debug.apk` (incluye ambas arquitecturas)
+Los APKs firmados generados quedan en `app/build/outputs/apk/release/`:
+- `Spoticast-arm64-v8a-release.apk` (celulares/tablets modernos 64-bit)
+- `Spoticast-armeabi-v7a-release.apk` (celulares/tablets viejos 32-bit)
+- `Spoticast-universal-release.apk` (incluye ambas arquitecturas)
 
 ---
 
 ## Instalación rápida
 
 ```bash
-adb install -r app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+adb install -r app/build/outputs/apk/release/Spoticast-arm64-v8a-release.apk
 ```
-*(O copia el APK a tu celular e instálalo habilitando "Instalar apps desconocidas".)*
+*(O descarga el APK desde [GitHub Releases](https://github.com/aspidzon/spoticast/releases) y ábrelo habilitando "Instalar apps desconocidas". Desde `v0.2.1-alpha`, Spoticast incluye el botón **Buscar actualizaciones** en Ajustes.)*
 
 ---
 
 ## CI / GitHub Actions
 
-El workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) corre en `ubuntu-24.04` y en cada `push` a `main` o *pull request*:
+El workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) corre en `ubuntu-24.04` y en cada `push` a `main`, *pull request* o tag `v*`:
 1. Compila y verifica el runtime `glibc 2.44` (Android-patched) y ambos shims en C (`scripts/build_runtime.sh`).
-2. Ejecuta `testDebugUnitTest` y `assembleDebug`.
-3. Sube los 3 APKs (`arm64-v8a`, `armeabi-v7a` y `universal`) como artifacts — y en tags `v*` los publica automáticamente como Release.
+2. Firma con el keystore persistente (`SIGNING_*` secrets) y ejecuta `testDebugUnitTest` + `assembleRelease`.
+3. Sube los 3 APKs (`Spoticast-*-release.apk`) como artifacts — y en tags `v*` publica automáticamente el GitHub Release con esos APKs adjuntos.
 
 Los `.so` compilados bajo `app/src/main/jniLibs/` están en `.gitignore` para mantener el repositorio liviano y reproducible.
 

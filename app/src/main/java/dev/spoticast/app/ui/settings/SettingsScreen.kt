@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -42,9 +43,11 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -76,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.spoticast.app.BuildConfig
 import dev.spoticast.app.SpoticastApp
 import dev.spoticast.app.data.AppSettings
 import dev.spoticast.app.runtime.DownloadResult
@@ -90,6 +94,8 @@ import dev.spoticast.app.ui.theme.TextPrimary
 import dev.spoticast.app.ui.theme.TextSecondary
 import dev.spoticast.app.ui.theme.VoidBlack
 import dev.spoticast.app.ui.theme.WarningAmber
+import dev.spoticast.app.updater.AppUpdater
+import dev.spoticast.app.updater.UpdateUiState
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -105,6 +111,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val logLines by LogStore.lines.collectAsState()
+    val updateState by AppUpdater.state.collectAsState()
 
     var deviceNameDraft by remember(settings.deviceName) { mutableStateOf(settings.deviceName) }
     var showApiKeyDialog by remember { mutableStateOf(false) }
@@ -363,6 +370,178 @@ fun SettingsScreen(
                         shape = RoundedCornerShape(10.dp),
                     ) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            // App Self-Update Card (GitHub Releases)
+            SectionCard(title = "Actualizaciones de Spoticast") {
+                Text(
+                    "Versión instalada: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+
+                when (val u = updateState) {
+                    is UpdateUiState.Idle -> {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    AppUpdater.checkForUpdates(
+                                        currentVersion = BuildConfig.VERSION_NAME,
+                                        abi = app.runtimeManager.detectedAbi,
+                                    )
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Buscar actualizaciones")
+                        }
+                    }
+
+                    is UpdateUiState.Checking -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = SpotifyGreen)
+                            Text("Consultando GitHub Releases...", color = TextSecondary)
+                        }
+                    }
+
+                    is UpdateUiState.UpToDate -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = SpotifyGreen)
+                            Text(
+                                if (u.latestTag != null) "Ya tienes la última versión (${u.latestTag})"
+                                else "No hay versiones más nuevas publicadas",
+                                color = SpotifyGreen,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    AppUpdater.checkForUpdates(BuildConfig.VERSION_NAME, app.runtimeManager.detectedAbi)
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Volver a buscar")
+                        }
+                    }
+
+                    is UpdateUiState.Available -> {
+                        val sizeMb = u.assetSizeBytes / (1024f * 1024f)
+                        Surface(
+                            color = SpotifyGreen.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Nueva versión: ${u.tag}", fontWeight = FontWeight.Bold, color = TextPrimary)
+                                Text(
+                                    "${u.assetName} · %.1f MB".format(sizeMb),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                )
+                                if (u.notes.isNotBlank()) {
+                                    Text(
+                                        u.notes.take(280),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextPrimary.copy(alpha = 0.85f),
+                                    )
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    scope.launch { AppUpdater.downloadAndInstall(context, u) }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Descargar e instalar")
+                            }
+                            TextButton(onClick = { AppUpdater.reset() }) {
+                                Text("Más tarde")
+                            }
+                        }
+                    }
+
+                    is UpdateUiState.NeedsInstallPermission -> {
+                        Text(
+                            "Permite a Spoticast instalar sus propias actualizaciones para continuar.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = WarningAmber,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                                Uri.parse("package:${context.packageName}"),
+                                            ),
+                                        )
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = WarningAmber, contentColor = Color.Black),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("Permitir")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch { AppUpdater.downloadAndInstall(context, u.available) }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("Ya lo habilité, instalar")
+                            }
+                        }
+                    }
+
+                    is UpdateUiState.Downloading -> {
+                        LinearProgressIndicator(
+                            progress = { u.fraction },
+                            color = SpotifyGreen,
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                        )
+                        Text(u.status, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                    }
+
+                    is UpdateUiState.Installing -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = SpotifyGreen)
+                            Text(u.status, style = MaterialTheme.typography.bodyMedium, color = SpotifyGreen)
+                        }
+                    }
+
+                    is UpdateUiState.Error -> {
+                        Text(u.message, style = MaterialTheme.typography.bodyMedium, color = Color(0xFFFFB4AB))
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    AppUpdater.checkForUpdates(BuildConfig.VERSION_NAME, app.runtimeManager.detectedAbi)
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Reintentar")
+                        }
                     }
                 }
             }
