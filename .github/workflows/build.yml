@@ -11,6 +11,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -26,6 +30,13 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
+
+      - name: Cache Termux Android-patched glibc packages
+        uses: actions/cache@v4
+        with:
+          path: /tmp/spoticast-termux-glibc
+          key: termux-glibc-2.44-v1
 
       - name: Set up Android SDK licenses and packages
         run: |

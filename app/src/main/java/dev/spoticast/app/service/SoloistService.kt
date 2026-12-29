@@ -136,9 +136,18 @@ class SoloistService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 manualStop = true
+                wsWatcherJob?.cancel()
+                supervisorJob?.cancel()
+                wsClient.disconnect()
                 stopSoloistProcess()
+                cleanupOrphanSoloist(app.runtimeManager.dataDir)
+                audioBridge?.close()
+                audioBridge = null
+                dnsBridge?.close()
+                dnsBridge = null
+                releaseLocks()
                 ServiceStateHolder.updateSnapshot {
-                    ServiceSnapshot(ServiceStatus.STOPPED, "Detenido por el usuario")
+                    ServiceSnapshot(ServiceStatus.STOPPED, getString(R.string.settings_btn_stop))
                 }
                 ServiceStateHolder.resetPlayback()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -163,6 +172,8 @@ class SoloistService : Service() {
 
             ACTION_RESTART -> {
                 manualStop = false
+                if (audioBridge == null || dnsBridge == null) startBridges()
+                if (wakeLock?.isHeld != true) acquireLocks()
                 startForegroundCompat(buildNotification(ServiceStateHolder.playback.value, ServiceStateHolder.snapshot.value))
                 restartSupervisor()
                 return START_STICKY
@@ -170,6 +181,8 @@ class SoloistService : Service() {
 
             else -> {
                 manualStop = false
+                if (audioBridge == null || dnsBridge == null) startBridges()
+                if (wakeLock?.isHeld != true) acquireLocks()
                 startForegroundCompat(buildNotification(ServiceStateHolder.playback.value, ServiceStateHolder.snapshot.value))
                 if (supervisorJob?.isActive != true) {
                     restartSupervisor()
@@ -521,7 +534,17 @@ class SoloistService : Service() {
         nm.createNotificationChannel(channel)
     }
 
+    private fun localizedResContext(): Context {
+        val lang = app.preferences.settings.value.appLanguage
+        if (lang == "system") return this
+        val locale = java.util.Locale.forLanguageTag(lang)
+        val cfg = android.content.res.Configuration(resources.configuration)
+        cfg.setLocale(locale)
+        return createConfigurationContext(cfg)
+    }
+
     private fun buildNotification(playback: PlaybackUiState, snap: ServiceSnapshot): Notification {
+        val res = localizedResContext()
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -532,15 +555,15 @@ class SoloistService : Service() {
         )
 
         val title = when {
-            snap.status == ServiceStatus.EXPIRED -> "Soloist expirado (código 10)"
+            snap.status == ServiceStatus.EXPIRED -> res.getString(R.string.notif_expired_title)
             playback.hasTrack -> playback.title
             else -> app.preferences.settings.value.deviceName
         }
 
         val subtitle = when {
-            snap.status == ServiceStatus.EXPIRED -> "Abre Spoticast para descargar la nueva versión"
+            snap.status == ServiceStatus.EXPIRED -> res.getString(R.string.notif_expired_subtitle)
             playback.hasTrack -> listOf(playback.artist, playback.album).filter { it.isNotBlank() }.joinToString(" · ")
-            snap.status == ServiceStatus.RUNNING -> "Listo en Spotify Connect"
+            snap.status == ServiceStatus.RUNNING -> res.getString(R.string.notif_ready)
             else -> snap.statusMessage
         }
 
@@ -556,20 +579,33 @@ class SoloistService : Service() {
         if (playback.hasTrack && snap.status == ServiceStatus.RUNNING) {
             builder.addAction(
                 android.R.drawable.ic_media_previous,
-                "Anterior",
+                res.getString(R.string.notif_action_prev),
                 serviceActionIntent(ACTION_PREV, 1),
             )
             builder.addAction(
                 if (playback.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                if (playback.isPlaying) "Pausar" else "Reproducir",
+                res.getString(if (playback.isPlaying) R.string.notif_action_pause else R.string.notif_action_play),
                 serviceActionIntent(ACTION_PLAY_PAUSE, 2),
             )
             builder.addAction(
                 android.R.drawable.ic_media_next,
-                "Siguiente",
+                res.getString(R.string.notif_action_next),
                 serviceActionIntent(ACTION_NEXT, 3),
             )
-            builder.setStyle(MediaStyle().setShowActionsInCompactView(0, 1, 2))
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                res.getString(R.string.notif_action_stop),
+                serviceActionIntent(ACTION_STOP, 4),
+            )
+            // Keep Play/Pause, Next, and Stop visible in compact view
+            builder.setStyle(MediaStyle().setShowActionsInCompactView(1, 2, 3))
+        } else {
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                res.getString(R.string.notif_action_stop),
+                serviceActionIntent(ACTION_STOP, 4),
+            )
+            builder.setStyle(MediaStyle().setShowActionsInCompactView(0))
         }
 
         return builder.build()

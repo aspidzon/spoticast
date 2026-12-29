@@ -24,6 +24,7 @@ data class AppSettings(
     val verboseLogs: Boolean = false,
     val volumeNormalization: String = "auto", // auto | off | quiet | normal | loud
     val lastVolume: Int = 50,
+    val appLanguage: String = "system", // system | es | en
     val installedSoloistVersion: String? = null,
     val installedSoloistAbi: String? = null,
     val hasApiKey: Boolean = false,
@@ -90,6 +91,8 @@ class AppPreferences(private val context: Context) {
             volumeNormalization = prefs.getString(KEY_VOLUME_NORM, "auto")
                 ?.takeIf { it in VALID_NORM_MODES } ?: "auto",
             lastVolume = prefs.getInt(KEY_LAST_VOLUME, 50).coerceIn(0, 100),
+            appLanguage = prefs.getString(KEY_APP_LANGUAGE, "system")
+                ?.takeIf { it in VALID_LANGUAGES } ?: "system",
             installedSoloistVersion = prefs.getString(KEY_SOLOIST_VERSION, null),
             installedSoloistAbi = prefs.getString(KEY_SOLOIST_ABI, null),
             hasApiKey = !apiKey.isNullOrBlank(),
@@ -174,6 +177,12 @@ class AppPreferences(private val context: Context) {
         refresh()
     }
 
+    fun setAppLanguage(lang: String) {
+        val safe = if (lang in VALID_LANGUAGES) lang else "system"
+        prefs.edit().putString(KEY_APP_LANGUAGE, safe).apply()
+        refresh()
+    }
+
     fun setInstalledSoloistInfo(version: String?, abi: String?) {
         prefs.edit()
             .putString(KEY_SOLOIST_VERSION, version)
@@ -199,9 +208,11 @@ class AppPreferences(private val context: Context) {
         private const val KEY_VERBOSE_LOGS = "verbose_logs"
         private const val KEY_VOLUME_NORM = "volume_normalization"
         private const val KEY_LAST_VOLUME = "last_volume"
+        private const val KEY_APP_LANGUAGE = "app_language"
         private const val KEY_SOLOIST_VERSION = "installed_soloist_version"
         private const val KEY_SOLOIST_ABI = "installed_soloist_abi"
 
         private val VALID_NORM_MODES = setOf("auto", "off", "quiet", "normal", "loud")
+        private val VALID_LANGUAGES = setOf("system", "es", "en")
     }
 }

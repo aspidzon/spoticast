@@ -1,0 +1,144 @@
+<resources>
+    <string name="app_name">Spoticast</string>
+    <string name="notification_channel_name">Receptor Spotify Connect</string>
+    <string name="notification_channel_desc">Mantiene Spotify Soloist activo en segundo plano 24/7</string>
+
+    <!-- Notificaciones y acciones -->
+    <string name="notif_action_prev">Anterior</string>
+    <string name="notif_action_play">Reproducir</string>
+    <string name="notif_action_pause">Pausar</string>
+    <string name="notif_action_next">Siguiente</string>
+    <string name="notif_action_stop">Detener</string>
+    <string name="notif_ready">Listo en Spotify Connect</string>
+    <string name="notif_expired_title">Soloist expirado (código 10)</string>
+    <string name="notif_expired_subtitle">Abre Spoticast para descargar la nueva versión</string>
+
+    <!-- Común -->
+    <string name="common_back">Volver</string>
+    <string name="common_continue">Continuar</string>
+    <string name="common_cancel">Cancelar</string>
+    <string name="common_save">Guardar</string>
+    <string name="common_later">Más tarde</string>
+    <string name="common_retry">Reintentar</string>
+    <string name="common_update">Actualizar</string>
+    <string name="common_verify">Verificar</string>
+    <string name="common_allow">Permitir</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_step_of">Paso %1$d de 4</string>
+    <string name="onboarding_start">Iniciar Spoticast</string>
+    <string name="onboarding_key_title">Convierte este equipo en receptor Spotify Connect</string>
+    <string name="onboarding_key_desc">Spoticast ejecuta el binario oficial de Spotify Soloist sin root ni Termux. Por razones legales no incluimos el binario ni claves API: todo se guarda cifrado en tu dispositivo.</string>
+    <string name="onboarding_open_docs">Obtener API key (spak_…) en Spotify for Developers</string>
+    <string name="onboarding_open_other_device">O, si lo querés abrir desde otro dispositivo:</string>
+    <string name="onboarding_share_link">Compartir</string>
+    <string name="onboarding_copy_link">Copiar link</string>
+    <string name="onboarding_link_copied">Link copiado al portapapeles</string>
+    <string name="onboarding_key_label">API Key de Spotify Soloist (spak_…)</string>
+    <string name="onboarding_key_toggle">Mostrar/ocultar clave</string>
+    <string name="onboarding_terms">Acepto los términos de uso de Spotify Soloist y entiendo que usaré mi propia cuenta y API key.</string>
+    <string name="onboarding_name_title">Nombre del receptor</string>
+    <string name="onboarding_name_desc">Este es el nombre que aparecerá en Spotify Connect en tu teléfono, PC o tablet.</string>
+    <string name="onboarding_name_label">Nombre en Spotify Connect</string>
+    <string name="onboarding_name_preview">Spotify Connect · Vista previa</string>
+    <string name="onboarding_dl_title">Descargar Spotify Soloist</string>
+    <string name="onboarding_dl_desc">Se descargará directamente desde el CDN oficial de Spotify para la arquitectura de este dispositivo (%1$s · %2$s).</string>
+    <string name="onboarding_dl_ready">Binario oficial listo</string>
+    <string name="onboarding_dl_btn">Descargar Soloist oficial (%1$s)</string>
+    <string name="onboarding_dl_redownload">Volver a descargar última versión</string>
+    <string name="onboarding_dl_manual">Seleccionar .tar.gz descargado manualmente</string>
+    <string name="onboarding_dl_note">Nota: los builds de Spotify Soloist expiran cada 90 días. Spoticast te avisará para actualizarlo con un toque sin perder tu configuración.</string>
+    <string name="onboarding_battery_title">Activo 24/7 incluso con pantalla apagada</string>
+    <string name="onboarding_battery_desc">Para que Android no cierre el receptor cuando apagues la pantalla o entre en modo Doze, desactiva la optimización de batería para Spoticast.</string>
+    <string name="onboarding_battery_ok">Sin restricciones de batería</string>
+    <string name="onboarding_battery_warn">Optimización de batería activa</string>
+    <string name="onboarding_battery_allow">Permitir ejecución 24/7</string>
+    <string name="onboarding_battery_review">Revisar permiso</string>
+    <string name="onboarding_notif_label">Notificación de reproducción</string>
+
+    <!-- Now Playing -->
+    <string name="np_ready">Listo para reproducir</string>
+    <string name="np_hint">Abre Spotify en tu teléfono o PC y elige \"%1$s\"</string>
+    <string name="np_expired_title">Soloist expirado (90 días)</string>
+    <string name="np_expired_desc">Código de salida 10. Actualiza el binario sin perder tu configuración.</string>
+    <string name="np_screensaver">Modo reposo</string>
+    <string name="np_settings">Ajustes</string>
+    <string name="np_shuffle">Aleatorio</string>
+    <string name="np_repeat">Repetir</string>
+    <string name="np_prev">Anterior</string>
+    <string name="np_next">Siguiente</string>
+    <string name="np_play">Reproducir</string>
+    <string name="np_pause">Pausar</string>
+    <string name="np_cover_cd">Carátula de %1$s</string>
+
+    <!-- Screensaver -->
+    <string name="screensaver_hint">%1$s · Toca para volver</string>
+
+    <!-- Ajustes -->
+    <string name="settings_title">Ajustes y Diagnóstico</string>
+    <string name="settings_service_card">Estado del servicio</string>
+    <string name="settings_btn_start">Iniciar</string>
+    <string name="settings_btn_restart">Reiniciar</string>
+    <string name="settings_btn_stop">Detener</string>
+    <string name="settings_receiver_card">Receptor Spotify Connect</string>
+    <string name="settings_device_name_label">Nombre del dispositivo (--device-name)</string>
+    <string name="settings_save_restart">Guardar y reiniciar</string>
+    <string name="settings_name_saved">Nombre actualizado y servicio reiniciado</string>
+    <string name="settings_update_api_key">Actualizar API key</string>
+    <string name="settings_norm_title">Normalización de volumen (--volume-normalization)</string>
+    <string name="settings_norm_auto">Auto</string>
+    <string name="settings_norm_off">Off</string>
+    <string name="settings_norm_quiet">Suave</string>
+    <string name="settings_norm_normal">Normal</string>
+    <string name="settings_norm_loud">Alto</string>
+    <string name="settings_norm_toast">Normalización: %1$s (reiniciando servicio)</string>
+    <string name="settings_update_soloist">Actualizar binario de Soloist</string>
+    <string name="settings_soloist_stopping">Deteniendo Soloist antes de actualizar…</string>
+
+    <!-- Actualizaciones de la app -->
+    <string name="settings_updates_card">Actualizaciones de Spoticast</string>
+    <string name="settings_installed_version">Versión instalada: v%1$s (build %2$d)</string>
+    <string name="settings_check_updates">Buscar actualizaciones</string>
+    <string name="settings_checking_updates">Consultando GitHub Releases…</string>
+    <string name="settings_up_to_date_tag">Ya tienes la última versión (%1$s)</string>
+    <string name="settings_up_to_date_none">No hay versiones más nuevas publicadas</string>
+    <string name="settings_check_again">Volver a buscar</string>
+    <string name="settings_new_version">Nueva versión: %1$s</string>
+    <string name="settings_download_install">Descargar e instalar</string>
+    <string name="settings_install_perm_msg">Permite a Spoticast instalar sus propias actualizaciones para continuar.</string>
+    <string name="settings_install_perm_done">Ya lo habilité, instalar</string>
+
+    <!-- Comportamiento y pantalla -->
+    <string name="settings_behavior_card">Comportamiento y pantalla</string>
+    <string name="settings_language_title">Idioma</string>
+    <string name="settings_lang_system">Sistema</string>
+    <string name="settings_lang_es">Español</string>
+    <string name="settings_lang_en">English</string>
+    <string name="settings_boot_title">Arrancar al iniciar el teléfono</string>
+    <string name="settings_boot_desc">Inicia Soloist automáticamente al encender el equipo</string>
+    <string name="settings_keep_screen_title">Mantener pantalla encendida</string>
+    <string name="settings_keep_screen_desc">Déjalo apagado si quieres apagar la pantalla (la música sigue sonando 24/7)</string>
+    <string name="settings_fullscreen_title">Modo pantalla completa</string>
+    <string name="settings_fullscreen_desc">Oculta las barras del sistema para estética de reproductor dedicado</string>
+    <string name="settings_screensaver_title">Screensaver automático (reloj)</string>
+    <string name="settings_screensaver_desc">Pasa al reloj minimalista tras inactividad sin música</string>
+    <string name="settings_oled_title">Fondo negro puro OLED</string>
+    <string name="settings_oled_desc">Negro #000000 con desplazamiento anti-quemado en el reloj</string>
+    <string name="settings_verbose_title">Logs detallados (--verbose)</string>
+    <string name="settings_verbose_desc">Actívalo solo para depurar; desactivado conserva horas de errores y eventos de audio</string>
+    <string name="settings_verbose_toast">Reinicia el servicio para aplicar --verbose</string>
+    <string name="settings_battery_btn">Revisar exención de batería</string>
+
+    <!-- Logs -->
+    <string name="settings_logs_card">Consola de logs en vivo (%1$d)</string>
+    <string name="settings_logs_copy_200">Copiar últimos 200</string>
+    <string name="settings_logs_copy_all">Todo</string>
+    <string name="settings_logs_copied_200">Últimas 200 líneas copiadas</string>
+    <string name="settings_logs_copied_all">Todos los logs copiados</string>
+    <string name="settings_logs_empty">Sin eventos todavía…</string>
+
+    <!-- Diálogo API Key -->
+    <string name="dialog_api_key_title">Actualizar API Key</string>
+    <string name="dialog_api_key_desc">Pega tu nueva clave spak_… de Spotify for Developers. Se guardará cifrada con EncryptedSharedPreferences.</string>
+    <string name="dialog_api_key_saved">API key guardada y servicio reiniciado</string>
+</resources>

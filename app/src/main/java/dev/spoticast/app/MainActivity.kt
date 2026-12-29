@@ -1,5 +1,8 @@
 package dev.spoticast.app
 
+import android.content.Context
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -7,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -15,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -27,6 +32,7 @@ import dev.spoticast.app.ui.screensaver.ScreensaverOverlay
 import dev.spoticast.app.ui.settings.SettingsScreen
 import dev.spoticast.app.ui.theme.SpoticastTheme
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 private enum class AppScreen {
     ONBOARDING,
@@ -40,6 +46,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        // Allow ambient backdrop to draw cleanly into display cutout region while UI
+        // foreground content uses spoticastSafeArea() to clear corner cameras like Galaxy S10e.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+
         val app = application as SpoticastApp
 
         setContent {
@@ -48,142 +63,149 @@ class MainActivity : ComponentActivity() {
                 val serviceSnapshot by ServiceStateHolder.snapshot.collectAsState()
                 val playback by ServiceStateHolder.playback.collectAsState()
 
-                val needsOnboarding = !settings.onboardingCompleted ||
-                    !settings.hasApiKey ||
-                    !app.runtimeManager.isSoloistInstalled()
-
-                var currentScreen by remember {
-                    mutableStateOf(if (needsOnboarding) AppScreen.ONBOARDING else AppScreen.NOW_PLAYING)
+                val baseContext = this@MainActivity
+                val localizedContext = remember(settings.appLanguage) {
+                    buildLocalizedContext(baseContext, settings.appLanguage)
                 }
-                var screensaverVisible by remember { mutableStateOf(false) }
-                var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-                var autoTriggerUpdate by remember { mutableStateOf(false) }
 
-                // Reactively apply KEEP_SCREEN_ON flag
-                LaunchedEffect(settings.keepScreenOn) {
-                    if (settings.keepScreenOn) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    } else {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                CompositionLocalProvider(LocalContext provides localizedContext) {
+                    val needsOnboarding = !settings.onboardingCompleted ||
+                        !settings.hasApiKey ||
+                        !app.runtimeManager.isSoloistInstalled()
+
+                    var currentScreen by remember {
+                        mutableStateOf(if (needsOnboarding) AppScreen.ONBOARDING else AppScreen.NOW_PLAYING)
                     }
-                }
+                    var screensaverVisible by remember { mutableStateOf(false) }
+                    var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+                    var autoTriggerUpdate by remember { mutableStateOf(false) }
 
-                // Reactively apply immersive fullscreen mode
-                LaunchedEffect(settings.fullscreenImmersive) {
-                    applyImmersiveMode(settings.fullscreenImmersive)
-                }
-
-                // Auto-start foreground service once onboarding is done
-                LaunchedEffect(currentScreen) {
-                    if (currentScreen == AppScreen.NOW_PLAYING &&
-                        settings.onboardingCompleted &&
-                        settings.hasApiKey &&
-                        app.runtimeManager.isSoloistInstalled() &&
-                        serviceSnapshot.status == ServiceStatus.STOPPED
-                    ) {
-                        SoloistService.start(this@MainActivity)
-                    }
-                }
-
-                // Dismiss screensaver automatically when music starts playing
-                LaunchedEffect(playback.isPlaying) {
-                    if (playback.isPlaying) {
-                        screensaverVisible = false
-                        lastInteractionMs = System.currentTimeMillis()
-                    }
-                }
-
-                // Idle timeout watcher for minimalist Clock / OLED screensaver
-                LaunchedEffect(
-                    currentScreen,
-                    settings.screensaverEnabled,
-                    settings.screensaverTimeoutSec,
-                    playback.isPlaying,
-                    lastInteractionMs,
-                    screensaverVisible,
-                ) {
-                    if (currentScreen == AppScreen.NOW_PLAYING &&
-                        settings.screensaverEnabled &&
-                        settings.screensaverTimeoutSec > 0 &&
-                        !playback.isPlaying &&
-                        !screensaverVisible
-                    ) {
-                        val waitMs = settings.screensaverTimeoutSec * 1000L
-                        val elapsed = System.currentTimeMillis() - lastInteractionMs
-                        val remaining = (waitMs - elapsed).coerceAtLeast(0L)
-                        delay(remaining)
-                        if (!playback.isPlaying && currentScreen == AppScreen.NOW_PLAYING) {
-                            screensaverVisible = true
+                    // Reactively apply KEEP_SCREEN_ON flag
+                    LaunchedEffect(settings.keepScreenOn) {
+                        if (settings.keepScreenOn) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         }
                     }
-                }
 
-                Box(modifier = Modifier.fillMaxSize()) {
-                    when (currentScreen) {
-                        AppScreen.ONBOARDING -> {
-                            OnboardingScreen(
-                                app = app,
-                                onCompleted = {
-                                    currentScreen = AppScreen.NOW_PLAYING
-                                    SoloistService.start(this@MainActivity)
-                                },
-                            )
+                    // Reactively apply immersive fullscreen mode
+                    LaunchedEffect(settings.fullscreenImmersive) {
+                        applyImmersiveMode(settings.fullscreenImmersive)
+                    }
+
+                    // Auto-start foreground service once onboarding is done
+                    LaunchedEffect(currentScreen) {
+                        if (currentScreen == AppScreen.NOW_PLAYING &&
+                            settings.onboardingCompleted &&
+                            settings.hasApiKey &&
+                            app.runtimeManager.isSoloistInstalled() &&
+                            serviceSnapshot.status == ServiceStatus.STOPPED
+                        ) {
+                            SoloistService.start(this@MainActivity)
                         }
+                    }
 
-                        AppScreen.NOW_PLAYING -> {
-                            NowPlayingScreen(
-                                deviceName = settings.deviceName,
-                                serviceSnapshot = serviceSnapshot,
-                                playback = playback,
-                                onPlayPause = { ServiceStateHolder.commandClient?.togglePlayPause() },
-                                onPrevious = { ServiceStateHolder.commandClient?.skipPrevious() },
-                                onNext = { ServiceStateHolder.commandClient?.skipNext() },
-                                onSeek = { ServiceStateHolder.commandClient?.seek(it) },
-                                onVolumeChange = { ServiceStateHolder.commandClient?.setVolume(it) },
-                                onToggleShuffle = {
-                                    ServiceStateHolder.commandClient?.setShuffle(!playback.shuffle)
-                                },
-                                onCycleRepeat = { ServiceStateHolder.commandClient?.cycleRepeatMode() },
-                                onOpenScreensaver = { screensaverVisible = true },
-                                onOpenSettings = {
-                                    screensaverVisible = false
-                                    currentScreen = AppScreen.SETTINGS
-                                },
-                                onUpdateExpiredBinary = {
-                                    screensaverVisible = false
-                                    autoTriggerUpdate = true
-                                    currentScreen = AppScreen.SETTINGS
-                                },
-                                onUserInteraction = {
-                                    lastInteractionMs = System.currentTimeMillis()
-                                },
-                            )
+                    // Dismiss screensaver automatically when music starts playing
+                    LaunchedEffect(playback.isPlaying) {
+                        if (playback.isPlaying) {
+                            screensaverVisible = false
+                            lastInteractionMs = System.currentTimeMillis()
+                        }
+                    }
 
-                            if (screensaverVisible) {
-                                ScreensaverOverlay(
-                                    deviceName = settings.deviceName,
-                                    oledBlack = settings.oledBlackScreensaver,
-                                    isConnected = playback.wsConnected && playback.loggedIn,
-                                    onDismiss = {
-                                        screensaverVisible = false
-                                        lastInteractionMs = System.currentTimeMillis()
+                    // Idle timeout watcher for minimalist Clock / OLED screensaver
+                    LaunchedEffect(
+                        currentScreen,
+                        settings.screensaverEnabled,
+                        settings.screensaverTimeoutSec,
+                        playback.isPlaying,
+                        lastInteractionMs,
+                        screensaverVisible,
+                    ) {
+                        if (currentScreen == AppScreen.NOW_PLAYING &&
+                            settings.screensaverEnabled &&
+                            settings.screensaverTimeoutSec > 0 &&
+                            !playback.isPlaying &&
+                            !screensaverVisible
+                        ) {
+                            val waitMs = settings.screensaverTimeoutSec * 1000L
+                            val elapsed = System.currentTimeMillis() - lastInteractionMs
+                            val remaining = (waitMs - elapsed).coerceAtLeast(0L)
+                            delay(remaining)
+                            if (!playback.isPlaying && currentScreen == AppScreen.NOW_PLAYING) {
+                                screensaverVisible = true
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        when (currentScreen) {
+                            AppScreen.ONBOARDING -> {
+                                OnboardingScreen(
+                                    app = app,
+                                    onCompleted = {
+                                        currentScreen = AppScreen.NOW_PLAYING
+                                        SoloistService.start(this@MainActivity)
                                     },
                                 )
                             }
-                        }
 
-                        AppScreen.SETTINGS -> {
-                            SettingsScreen(
-                                app = app,
-                                settings = settings,
-                                serviceSnapshot = serviceSnapshot,
-                                autoTriggerBinaryUpdate = autoTriggerUpdate,
-                                onConsumeAutoTrigger = { autoTriggerUpdate = false },
-                                onBack = {
-                                    lastInteractionMs = System.currentTimeMillis()
-                                    currentScreen = AppScreen.NOW_PLAYING
-                                },
-                            )
+                            AppScreen.NOW_PLAYING -> {
+                                NowPlayingScreen(
+                                    deviceName = settings.deviceName,
+                                    serviceSnapshot = serviceSnapshot,
+                                    playback = playback,
+                                    onPlayPause = { ServiceStateHolder.commandClient?.togglePlayPause() },
+                                    onPrevious = { ServiceStateHolder.commandClient?.skipPrevious() },
+                                    onNext = { ServiceStateHolder.commandClient?.skipNext() },
+                                    onSeek = { ServiceStateHolder.commandClient?.seek(it) },
+                                    onVolumeChange = { ServiceStateHolder.commandClient?.setVolume(it) },
+                                    onToggleShuffle = {
+                                        ServiceStateHolder.commandClient?.setShuffle(!playback.shuffle)
+                                    },
+                                    onCycleRepeat = { ServiceStateHolder.commandClient?.cycleRepeatMode() },
+                                    onOpenScreensaver = { screensaverVisible = true },
+                                    onOpenSettings = {
+                                        screensaverVisible = false
+                                        currentScreen = AppScreen.SETTINGS
+                                    },
+                                    onUpdateExpiredBinary = {
+                                        screensaverVisible = false
+                                        autoTriggerUpdate = true
+                                        currentScreen = AppScreen.SETTINGS
+                                    },
+                                    onUserInteraction = {
+                                        lastInteractionMs = System.currentTimeMillis()
+                                    },
+                                )
+
+                                if (screensaverVisible) {
+                                    ScreensaverOverlay(
+                                        deviceName = settings.deviceName,
+                                        oledBlack = settings.oledBlackScreensaver,
+                                        isConnected = playback.wsConnected && playback.loggedIn,
+                                        onDismiss = {
+                                            screensaverVisible = false
+                                            lastInteractionMs = System.currentTimeMillis()
+                                        },
+                                    )
+                                }
+                            }
+
+                            AppScreen.SETTINGS -> {
+                                SettingsScreen(
+                                    app = app,
+                                    settings = settings,
+                                    serviceSnapshot = serviceSnapshot,
+                                    autoTriggerBinaryUpdate = autoTriggerUpdate,
+                                    onConsumeAutoTrigger = { autoTriggerUpdate = false },
+                                    onBack = {
+                                        lastInteractionMs = System.currentTimeMillis()
+                                        currentScreen = AppScreen.NOW_PLAYING
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -208,5 +230,13 @@ class MainActivity : ComponentActivity() {
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
+    }
+
+    private fun buildLocalizedContext(base: Context, languageCode: String): Context {
+        if (languageCode == "system") return base
+        val locale = Locale.forLanguageTag(languageCode)
+        val config = Configuration(base.resources.configuration)
+        config.setLocale(locale)
+        return base.createConfigurationContext(config)
     }
 }

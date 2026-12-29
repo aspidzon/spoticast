@@ -1,12 +1,15 @@
 package dev.spoticast.app.ui.onboarding
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -29,13 +32,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -67,17 +72,23 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import dev.spoticast.app.R
 import dev.spoticast.app.SpoticastApp
 import dev.spoticast.app.runtime.DownloadResult
+import dev.spoticast.app.ui.components.spoticastSafeArea
 import dev.spoticast.app.ui.theme.SpotifyGreen
 import dev.spoticast.app.ui.theme.SurfaceCard
 import dev.spoticast.app.ui.theme.TextSecondary
 import dev.spoticast.app.ui.theme.VoidBlack
 import kotlinx.coroutines.launch
+
+private const val SOLOIST_DOCS_URL =
+    "https://developer.spotify.com/documentation/soloist/tutorials/getting-started"
 
 @Composable
 fun OnboardingScreen(
@@ -147,12 +158,12 @@ fun OnboardingScreen(
             modifier = Modifier
                 .widthIn(max = 560.dp)
                 .fillMaxSize()
+                .spoticastSafeArea()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 28.dp),
+                .padding(horizontal = 24.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Column {
-                // Header & stepper dots
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -164,7 +175,7 @@ fun OnboardingScreen(
                         color = SpotifyGreen,
                     )
                     Text(
-                        text = "Paso ${step + 1} de 4",
+                        text = stringResource(R.string.onboarding_step_of, step + 1),
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                     )
@@ -175,13 +186,13 @@ fun OnboardingScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(4.dp)
+                                .height(5.dp)
                                 .clip(CircleShape)
                                 .background(if (idx <= step) SpotifyGreen else Color.White.copy(alpha = 0.14f)),
                         )
                     }
                 }
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(26.dp))
 
                 AnimatedContent(targetState = step, label = "onboarding-step") { currentStep ->
                     when (currentStep) {
@@ -192,8 +203,22 @@ fun OnboardingScreen(
                             onApiKeyChanged = { apiKey = it },
                             showApiKey = showApiKey,
                             onToggleShowKey = { showApiKey = !showApiKey },
-                            onOpenDocs = {
-                                uriHandler.openUri("https://developer.spotify.com/documentation/soloist/tutorials/getting-started")
+                            onOpenDocs = { uriHandler.openUri(SOLOIST_DOCS_URL) },
+                            onShareDocs = {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, SOLOIST_DOCS_URL)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, null))
+                            },
+                            onCopyDocs = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Spotify Soloist Docs", SOLOIST_DOCS_URL))
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.onboarding_link_copied),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
                             },
                         )
 
@@ -262,7 +287,6 @@ fun OnboardingScreen(
                 }
             }
 
-            // Bottom navigation buttons
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -272,7 +296,7 @@ fun OnboardingScreen(
             ) {
                 if (step > 0) {
                     TextButton(onClick = { if (!isDownloading) step-- }) {
-                        Text("Atrás", color = TextSecondary)
+                        Text(stringResource(R.string.common_back), color = TextSecondary)
                     }
                 } else {
                     Spacer(Modifier.width(1.dp))
@@ -306,12 +330,12 @@ fun OnboardingScreen(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
-                    shape = RoundedCornerShape(50),
+                    shape = CircleShape,
                 ) {
                     Text(
-                        text = if (step == 3) "Iniciar Spoticast" else "Continuar",
+                        text = stringResource(if (step == 3) R.string.onboarding_start else R.string.common_continue),
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                     )
                 }
             }
@@ -328,40 +352,83 @@ private fun StepApiKey(
     showApiKey: Boolean,
     onToggleShowKey: () -> Unit,
     onOpenDocs: () -> Unit,
+    onShareDocs: () -> Unit,
+    onCopyDocs: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Icon(
             imageVector = Icons.Rounded.Key,
             contentDescription = null,
             tint = SpotifyGreen,
             modifier = Modifier.size(40.dp),
         )
-        Text("Convierte este equipo en receptor Spotify Connect", style = MaterialTheme.typography.headlineLarge)
+        Text(stringResource(R.string.onboarding_key_title), style = MaterialTheme.typography.headlineLarge)
         Text(
-            "Spoticast ejecuta el binario oficial de Spotify Soloist sin root ni Termux. " +
-                "Por razones legales no incluimos el binario ni claves API: todo se guarda cifrado en tu dispositivo.",
+            stringResource(R.string.onboarding_key_desc),
             style = MaterialTheme.typography.bodyLarge,
             color = TextSecondary,
         )
 
-        OutlinedButton(onClick = onOpenDocs, shape = RoundedCornerShape(12.dp)) {
-            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+        OutlinedButton(
+            onClick = onOpenDocs,
+            shape = CircleShape,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Obtener API key (spak_...) en Spotify for Developers")
+            Text(stringResource(R.string.onboarding_open_docs))
+        }
+
+        Surface(
+            color = SurfaceCard,
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    stringResource(R.string.onboarding_open_other_device),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = onShareDocs,
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.onboarding_share_link))
+                    }
+                    OutlinedButton(
+                        onClick = onCopyDocs,
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.onboarding_copy_link))
+                    }
+                }
+            }
         }
 
         OutlinedTextField(
             value = apiKey,
             onValueChange = onApiKeyChanged,
-            label = { Text("API Key de Spotify Soloist (spak_...)") },
+            label = { Text(stringResource(R.string.onboarding_key_label)) },
             placeholder = { Text("spak_...") },
             singleLine = true,
+            shape = RoundedCornerShape(18.dp),
             visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
                 IconButton(onClick = onToggleShowKey) {
                     Icon(
                         if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = "Mostrar/ocultar clave",
+                        contentDescription = stringResource(R.string.onboarding_key_toggle),
                     )
                 }
             },
@@ -370,7 +437,7 @@ private fun StepApiKey(
 
         Surface(
             color = SurfaceCard,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(24.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
@@ -380,7 +447,7 @@ private fun StepApiKey(
                 Checkbox(checked = termsAccepted, onCheckedChange = onTermsChanged)
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    "Acepto los términos de uso de Spotify Soloist y entiendo que usaré mi propia cuenta y API key.",
+                    stringResource(R.string.onboarding_terms),
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
@@ -400,35 +467,40 @@ private fun StepDeviceName(
             tint = SpotifyGreen,
             modifier = Modifier.size(40.dp),
         )
-        Text("Nombre del receptor", style = MaterialTheme.typography.headlineLarge)
+        Text(stringResource(R.string.onboarding_name_title), style = MaterialTheme.typography.headlineLarge)
         Text(
-            "Este es el nombre que aparecerá en Spotify Connect en tu teléfono, PC o tablet.",
+            stringResource(R.string.onboarding_name_desc),
             style = MaterialTheme.typography.bodyLarge,
             color = TextSecondary,
         )
         OutlinedTextField(
             value = deviceName,
             onValueChange = onDeviceNameChanged,
-            label = { Text("Nombre en Spotify Connect") },
+            label = { Text(stringResource(R.string.onboarding_name_label)) },
             singleLine = true,
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth(),
         )
         Surface(
             color = SurfaceCard,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(28.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, SpotifyGreen.copy(alpha = 0.35f), RoundedCornerShape(16.dp)),
+                .border(1.dp, SpotifyGreen.copy(alpha = 0.35f), RoundedCornerShape(28.dp)),
         ) {
             Row(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(18.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Icon(Icons.Rounded.Speaker, contentDescription = null, tint = SpotifyGreen)
                 Column {
-                    Text(deviceName.ifBlank { "Mi Spoticast" }, style = MaterialTheme.typography.titleLarge)
-                    Text("Spotify Connect · Vista previa", style = MaterialTheme.typography.bodyMedium, color = SpotifyGreen)
+                    Text(deviceName.ifBlank { "Spoticast" }, style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        stringResource(R.string.onboarding_name_preview),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SpotifyGreen,
+                    )
                 }
             }
         }
@@ -455,9 +527,9 @@ private fun StepDownloadBinary(
             tint = SpotifyGreen,
             modifier = Modifier.size(40.dp),
         )
-        Text("Descargar Spotify Soloist", style = MaterialTheme.typography.headlineLarge)
+        Text(stringResource(R.string.onboarding_dl_title), style = MaterialTheme.typography.headlineLarge)
         Text(
-            "Se descargará directamente desde el CDN oficial de Spotify para la arquitectura detectada en este dispositivo ($abiLabel · $androidAbi).",
+            stringResource(R.string.onboarding_dl_desc, abiLabel, androidAbi),
             style = MaterialTheme.typography.bodyLarge,
             color = TextSecondary,
         )
@@ -465,7 +537,7 @@ private fun StepDownloadBinary(
         if (binaryInstalled) {
             Surface(
                 color = SpotifyGreen.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -475,7 +547,7 @@ private fun StepDownloadBinary(
                 ) {
                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = SpotifyGreen)
                     Column {
-                        Text("Binario oficial listo", fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.onboarding_dl_ready), fontWeight = FontWeight.SemiBold)
                         Text(
                             installedVersion ?: abiLabel,
                             style = MaterialTheme.typography.bodyMedium,
@@ -509,14 +581,14 @@ private fun StepDownloadBinary(
         if (error != null) {
             Surface(
                 color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
                     text = error,
                     color = Color(0xFFFFB4AB),
                     style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier.padding(14.dp),
                 )
             }
         }
@@ -525,27 +597,30 @@ private fun StepDownloadBinary(
             enabled = !isDownloading,
             onClick = onDownloadOfficial,
             colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
-            shape = RoundedCornerShape(12.dp),
+            shape = CircleShape,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Icon(Icons.Rounded.CloudDownload, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text(if (binaryInstalled) "Volver a descargar última versión" else "Descargar Soloist oficial ($abiLabel)")
+            Text(
+                if (binaryInstalled) stringResource(R.string.onboarding_dl_redownload)
+                else stringResource(R.string.onboarding_dl_btn, abiLabel),
+            )
         }
 
         OutlinedButton(
             enabled = !isDownloading,
             onClick = onPickManualTar,
-            shape = RoundedCornerShape(12.dp),
+            shape = CircleShape,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Icon(Icons.Rounded.FolderOpen, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Seleccionar .tar.gz descargado manualmente")
+            Text(stringResource(R.string.onboarding_dl_manual))
         }
 
         Text(
-            "Nota: los builds de Spotify Soloist expiran cada 90 días. Spoticast te avisará automáticamente para actualizarlo con un toque sin perder tu configuración.",
+            stringResource(R.string.onboarding_dl_note),
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
         )
@@ -567,19 +642,19 @@ private fun StepAlwaysOn(
             tint = SpotifyGreen,
             modifier = Modifier.size(40.dp),
         )
-        Text("Activo 24/7 incluso con pantalla apagada", style = MaterialTheme.typography.headlineLarge)
+        Text(stringResource(R.string.onboarding_battery_title), style = MaterialTheme.typography.headlineLarge)
         Text(
-            "Para que Android no cierre el receptor cuando apagues la pantalla o entre en modo Doze, desactiva la optimización de batería para Spoticast.",
+            stringResource(R.string.onboarding_battery_desc),
             style = MaterialTheme.typography.bodyLarge,
             color = TextSecondary,
         )
 
         Surface(
             color = SurfaceCard,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(28.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(
                         if (ignoringBattery) Icons.Rounded.CheckCircle else Icons.Rounded.BatteryChargingFull,
@@ -587,7 +662,9 @@ private fun StepAlwaysOn(
                         tint = if (ignoringBattery) SpotifyGreen else TextSecondary,
                     )
                     Text(
-                        if (ignoringBattery) "Sin restricciones de batería" else "Optimización de batería activa",
+                        stringResource(
+                            if (ignoringBattery) R.string.onboarding_battery_ok else R.string.onboarding_battery_warn,
+                        ),
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -595,12 +672,16 @@ private fun StepAlwaysOn(
                     Button(
                         onClick = onRequestBattery,
                         colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = CircleShape,
                     ) {
-                        Text(if (ignoringBattery) "Revisar permiso" else "Permitir ejecución 24/7")
+                        Text(
+                            stringResource(
+                                if (ignoringBattery) R.string.onboarding_battery_review else R.string.onboarding_battery_allow,
+                            ),
+                        )
                     }
                     TextButton(onClick = onRefreshBattery) {
-                        Text("Verificar")
+                        Text(stringResource(R.string.common_verify))
                     }
                 }
             }
@@ -609,11 +690,11 @@ private fun StepAlwaysOn(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Surface(
                 color = SurfaceCard,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(28.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(18.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -623,10 +704,10 @@ private fun StepAlwaysOn(
                             contentDescription = null,
                             tint = if (notifGranted) SpotifyGreen else TextSecondary,
                         )
-                        Text("Notificación de reproducción", fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.onboarding_notif_label), fontWeight = FontWeight.SemiBold)
                     }
                     if (!notifGranted) {
-                        TextButton(onClick = onRequestNotif) { Text("Permitir") }
+                        TextButton(onClick = onRequestNotif) { Text(stringResource(R.string.common_allow)) }
                     }
                 }
             }

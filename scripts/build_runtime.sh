@@ -63,7 +63,8 @@ PY
     local DEST="${OUT_DIR}/${FILENAME}"
     if [ ! -s "${DEST}" ]; then
         echo "  -- Downloading ${GPKG_BASE}/${ARCH}/${FILENAME}"
-        curl -fsSL "${GPKG_BASE}/${ARCH}/${FILENAME}" -o "${DEST}.tmp"
+        curl -fsSL --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 5 \
+            "${GPKG_BASE}/${ARCH}/${FILENAME}" -o "${DEST}.tmp"
         mv "${DEST}.tmp" "${DEST}"
     else
         echo "  -- Using cached ${DEST}"

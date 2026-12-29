@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
@@ -48,9 +49,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -74,12 +76,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.spoticast.app.BuildConfig
+import dev.spoticast.app.R
 import dev.spoticast.app.SpoticastApp
 import dev.spoticast.app.data.AppSettings
 import dev.spoticast.app.runtime.DownloadResult
@@ -87,6 +91,7 @@ import dev.spoticast.app.runtime.LogStore
 import dev.spoticast.app.service.ServiceSnapshot
 import dev.spoticast.app.service.ServiceStatus
 import dev.spoticast.app.service.SoloistService
+import dev.spoticast.app.ui.components.spoticastSafeArea
 import dev.spoticast.app.ui.theme.DangerRed
 import dev.spoticast.app.ui.theme.SpotifyGreen
 import dev.spoticast.app.ui.theme.SurfaceCard
@@ -127,7 +132,7 @@ fun SettingsScreen(
             scope.launch {
                 isUpdating = true
                 updateError = null
-                updateStatus = "Deteniendo Soloist antes de actualizar..."
+                updateStatus = context.getString(R.string.settings_soloist_stopping)
                 SoloistService.stop(context)
                 when (val result = app.downloader.downloadOfficial { frac, msg ->
                     updateProgress = frac
@@ -135,7 +140,7 @@ fun SettingsScreen(
                 }) {
                     is DownloadResult.Success -> {
                         app.preferences.setInstalledSoloistInfo(result.version, result.abi.androidAbi)
-                        updateStatus = "Actualizado (${result.version ?: result.abi.soloistLabel}). Reiniciando servicio..."
+                        updateStatus = "Soloist (${result.version ?: result.abi.soloistLabel})"
                         SoloistService.start(context)
                     }
                     is DownloadResult.Error -> {
@@ -169,7 +174,7 @@ fun SettingsScreen(
                 }) {
                     is DownloadResult.Success -> {
                         app.preferences.setInstalledSoloistInfo(result.version, result.abi.androidAbi)
-                        updateStatus = "Importado (${result.version ?: result.abi.soloistLabel}). Reiniciando..."
+                        updateStatus = "Soloist (${result.version ?: result.abi.soloistLabel})"
                         SoloistService.start(context)
                     }
                     is DownloadResult.Error -> {
@@ -185,19 +190,28 @@ fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(VoidBlack),
+            .background(VoidBlack)
+            .spoticastSafeArea(),
     ) {
         // Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver", tint = TextPrimary)
+            FilledTonalIconButton(
+                onClick = onBack,
+                shape = RoundedCornerShape(16.dp),
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = SurfaceCard,
+                    contentColor = TextPrimary,
+                ),
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.common_back))
             }
-            Text("Ajustes y Diagnóstico", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+            Text(stringResource(R.string.settings_title), style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
         }
 
         Column(
@@ -208,7 +222,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Service Status Card
-            SectionCard(title = "Estado del servicio") {
+            SectionCard(title = stringResource(R.string.settings_service_card)) {
                 val badgeColor = when (serviceSnapshot.status) {
                     ServiceStatus.RUNNING -> SpotifyGreen
                     ServiceStatus.STARTING, ServiceStatus.RESTARTING -> Color(0xFF5CE1E6)
@@ -229,78 +243,85 @@ fun SettingsScreen(
                 Text(serviceSnapshot.statusMessage, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                 Text(
                     "ABI: ${app.runtimeManager.detectedAbi.soloistLabel} · " +
-                        "Soloist: ${settings.installedSoloistVersion ?: "sin versión leída"}",
+                        "Soloist: ${settings.installedSoloistVersion ?: "—"}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Button(
                         onClick = { SoloistService.start(context) },
                         colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = CircleShape,
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Iniciar")
+                        Text(stringResource(R.string.settings_btn_start))
                     }
                     OutlinedButton(
                         onClick = { SoloistService.restart(context) },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = CircleShape,
                     ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Reiniciar")
+                        Text(stringResource(R.string.settings_btn_restart))
                     }
                     OutlinedButton(
                         onClick = { SoloistService.stop(context) },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = CircleShape,
                     ) {
                         Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Detener")
+                        Text(stringResource(R.string.settings_btn_stop))
                     }
                 }
             }
 
             // Receiver Config Card
-            SectionCard(title = "Receptor Spotify Connect") {
+            SectionCard(title = stringResource(R.string.settings_receiver_card)) {
                 OutlinedTextField(
                     value = deviceNameDraft,
                     onValueChange = { deviceNameDraft = it },
-                    label = { Text("Nombre del dispositivo (--device-name)") },
+                    label = { Text(stringResource(R.string.settings_device_name_label)) },
                     singleLine = true,
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Button(
                         enabled = deviceNameDraft.trim().isNotEmpty() && deviceNameDraft.trim() != settings.deviceName,
                         onClick = {
                             app.preferences.setDeviceName(deviceNameDraft)
                             SoloistService.restart(context)
-                            Toast.makeText(context, "Nombre actualizado y servicio reiniciado", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, context.getString(R.string.settings_name_saved), Toast.LENGTH_SHORT).show()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = CircleShape,
                     ) {
-                        Text("Guardar y reiniciar")
+                        Text(stringResource(R.string.settings_save_restart))
                     }
                     OutlinedButton(
                         onClick = {
                             apiKeyDraft = ""
                             showApiKeyDialog = true
                         },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = CircleShape,
                     ) {
                         Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Actualizar API key")
+                        Text(stringResource(R.string.settings_update_api_key))
                     }
                 }
 
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Normalización de volumen (--volume-normalization)",
+                    stringResource(R.string.settings_norm_title),
                     style = MaterialTheme.typography.bodyLarge,
                     color = TextPrimary,
                 )
@@ -309,11 +330,11 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     listOf(
-                        "auto" to "Auto",
-                        "off" to "Off",
-                        "quiet" to "Suave",
-                        "normal" to "Normal",
-                        "loud" to "Alto",
+                        "auto" to stringResource(R.string.settings_norm_auto),
+                        "off" to stringResource(R.string.settings_norm_off),
+                        "quiet" to stringResource(R.string.settings_norm_quiet),
+                        "normal" to stringResource(R.string.settings_norm_normal),
+                        "loud" to stringResource(R.string.settings_norm_loud),
                     ).forEach { (mode, label) ->
                         FilterChip(
                             selected = settings.volumeNormalization == mode,
@@ -323,11 +344,12 @@ fun SettingsScreen(
                                     SoloistService.restart(context)
                                     Toast.makeText(
                                         context,
-                                        "Normalización: $label (reiniciando servicio)",
+                                        context.getString(R.string.settings_norm_toast, label),
                                         Toast.LENGTH_SHORT,
                                     ).show()
                                 }
                             },
+                            shape = CircleShape,
                             label = { Text(label) },
                         )
                     }
@@ -353,21 +375,21 @@ fun SettingsScreen(
                         enabled = !isUpdating,
                         onClick = startOfficialUpdate,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF28303D), contentColor = Color.White),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = CircleShape,
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Actualizar binario de Soloist")
+                        Text(stringResource(R.string.settings_update_soloist))
                     }
-                    OutlinedButton(
+                    FilledTonalIconButton(
                         enabled = !isUpdating,
                         onClick = {
                             tarPickerLauncher.launch(
                                 arrayOf("application/gzip", "application/x-gzip", "application/x-tar", "*/*"),
                             )
                         },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = CircleShape,
                     ) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
@@ -375,9 +397,9 @@ fun SettingsScreen(
             }
 
             // App Self-Update Card (GitHub Releases)
-            SectionCard(title = "Actualizaciones de Spoticast") {
+            SectionCard(title = stringResource(R.string.settings_updates_card)) {
                 Text(
-                    "Versión instalada: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                    stringResource(R.string.settings_installed_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
@@ -394,11 +416,11 @@ fun SettingsScreen(
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = CircleShape,
                         ) {
                             Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Buscar actualizaciones")
+                            Text(stringResource(R.string.settings_check_updates))
                         }
                     }
 
@@ -408,7 +430,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = SpotifyGreen)
-                            Text("Consultando GitHub Releases...", color = TextSecondary)
+                            Text(stringResource(R.string.settings_checking_updates), color = TextSecondary)
                         }
                     }
 
@@ -419,8 +441,8 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = SpotifyGreen)
                             Text(
-                                if (u.latestTag != null) "Ya tienes la última versión (${u.latestTag})"
-                                else "No hay versiones más nuevas publicadas",
+                                if (u.latestTag != null) stringResource(R.string.settings_up_to_date_tag, u.latestTag)
+                                else stringResource(R.string.settings_up_to_date_none),
                                 color = SpotifyGreen,
                             )
                         }
@@ -430,9 +452,9 @@ fun SettingsScreen(
                                     AppUpdater.checkForUpdates(BuildConfig.VERSION_NAME, app.runtimeManager.detectedAbi)
                                 }
                             },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = CircleShape,
                         ) {
-                            Text("Volver a buscar")
+                            Text(stringResource(R.string.settings_check_again))
                         }
                     }
 
@@ -440,11 +462,11 @@ fun SettingsScreen(
                         val sizeMb = u.assetSizeBytes / (1024f * 1024f)
                         Surface(
                             color = SpotifyGreen.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(20.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Nueva versión: ${u.tag}", fontWeight = FontWeight.Bold, color = TextPrimary)
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(stringResource(R.string.settings_new_version, u.tag), fontWeight = FontWeight.Bold, color = TextPrimary)
                                 Text(
                                     "${u.assetName} · %.1f MB".format(sizeMb),
                                     style = MaterialTheme.typography.bodyMedium,
@@ -465,21 +487,21 @@ fun SettingsScreen(
                                     scope.launch { AppUpdater.downloadAndInstall(context, u) }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = CircleShape,
                             ) {
                                 Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Descargar e instalar")
+                                Text(stringResource(R.string.settings_download_install))
                             }
                             TextButton(onClick = { AppUpdater.reset() }) {
-                                Text("Más tarde")
+                                Text(stringResource(R.string.common_later))
                             }
                         }
                     }
 
                     is UpdateUiState.NeedsInstallPermission -> {
                         Text(
-                            "Permite a Spoticast instalar sus propias actualizaciones para continuar.",
+                            stringResource(R.string.settings_install_perm_msg),
                             style = MaterialTheme.typography.bodyMedium,
                             color = WarningAmber,
                         )
@@ -496,17 +518,17 @@ fun SettingsScreen(
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = WarningAmber, contentColor = Color.Black),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = CircleShape,
                             ) {
-                                Text("Permitir")
+                                Text(stringResource(R.string.common_allow))
                             }
                             OutlinedButton(
                                 onClick = {
                                     scope.launch { AppUpdater.downloadAndInstall(context, u.available) }
                                 },
-                                shape = RoundedCornerShape(10.dp),
+                                shape = CircleShape,
                             ) {
-                                Text("Ya lo habilité, instalar")
+                                Text(stringResource(R.string.settings_install_perm_done))
                             }
                         }
                     }
@@ -538,64 +560,90 @@ fun SettingsScreen(
                                     AppUpdater.checkForUpdates(BuildConfig.VERSION_NAME, app.runtimeManager.detectedAbi)
                                 }
                             },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = CircleShape,
                         ) {
-                            Text("Reintentar")
+                            Text(stringResource(R.string.common_retry))
                         }
                     }
                 }
             }
 
-            // Behavior Toggles Card
-            SectionCard(title = "Comportamiento y pantalla") {
+            // Behavior & Display Card
+            SectionCard(title = stringResource(R.string.settings_behavior_card)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Rounded.Language, contentDescription = null, tint = SpotifyGreen, modifier = Modifier.size(20.dp))
+                    Text(stringResource(R.string.settings_language_title), style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(
+                        "system" to stringResource(R.string.settings_lang_system),
+                        "es" to stringResource(R.string.settings_lang_es),
+                        "en" to stringResource(R.string.settings_lang_en),
+                    ).forEach { (code, label) ->
+                        FilterChip(
+                            selected = settings.appLanguage == code,
+                            onClick = { app.preferences.setAppLanguage(code) },
+                            shape = CircleShape,
+                            label = { Text(label) },
+                        )
+                    }
+                }
+
                 ToggleRow(
-                    title = "Arrancar al iniciar el teléfono",
-                    subtitle = "Inicia Soloist automáticamente al encender el equipo",
+                    title = stringResource(R.string.settings_boot_title),
+                    subtitle = stringResource(R.string.settings_boot_desc),
                     checked = settings.startOnBoot,
                     onCheckedChange = { app.preferences.setStartOnBoot(it) },
                 )
                 ToggleRow(
-                    title = "Mantener pantalla encendida",
-                    subtitle = "Déjalo apagado si quieres apagar la pantalla (la música sigue sonando 24/7)",
+                    title = stringResource(R.string.settings_keep_screen_title),
+                    subtitle = stringResource(R.string.settings_keep_screen_desc),
                     checked = settings.keepScreenOn,
                     onCheckedChange = { app.preferences.setKeepScreenOn(it) },
                 )
                 ToggleRow(
-                    title = "Modo pantalla completa",
-                    subtitle = "Oculta las barras del sistema para estética de reproductor dedicado",
+                    title = stringResource(R.string.settings_fullscreen_title),
+                    subtitle = stringResource(R.string.settings_fullscreen_desc),
                     checked = settings.fullscreenImmersive,
                     onCheckedChange = { app.preferences.setFullscreenImmersive(it) },
                 )
                 ToggleRow(
-                    title = "Screensaver automático (reloj)",
-                    subtitle = "Pasa al reloj minimalista tras inactividad sin música",
+                    title = stringResource(R.string.settings_screensaver_title),
+                    subtitle = stringResource(R.string.settings_screensaver_desc),
                     checked = settings.screensaverEnabled,
                     onCheckedChange = { app.preferences.setScreensaverEnabled(it) },
                 )
                 if (settings.screensaverEnabled) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(15 to "15s", 30 to "30s", 60 to "1m", 120 to "2m", 300 to "5m").forEach { (sec, label) ->
                             FilterChip(
                                 selected = settings.screensaverTimeoutSec == sec,
                                 onClick = { app.preferences.setScreensaverTimeoutSec(sec) },
+                                shape = CircleShape,
                                 label = { Text(label) },
                             )
                         }
                     }
                 }
                 ToggleRow(
-                    title = "Fondo negro puro OLED",
-                    subtitle = "Negro #000000 con desplazamiento anti-quemado en el reloj",
+                    title = stringResource(R.string.settings_oled_title),
+                    subtitle = stringResource(R.string.settings_oled_desc),
                     checked = settings.oledBlackScreensaver,
                     onCheckedChange = { app.preferences.setOledBlackScreensaver(it) },
                 )
                 ToggleRow(
-                    title = "Logs detallados (--verbose)",
-                    subtitle = "Actívalo solo para depurar; desactivado conserva horas de errores y eventos de audio",
+                    title = stringResource(R.string.settings_verbose_title),
+                    subtitle = stringResource(R.string.settings_verbose_desc),
                     checked = settings.verboseLogs,
                     onCheckedChange = {
                         app.preferences.setVerboseLogs(it)
-                        Toast.makeText(context, "Reinicia el servicio para aplicar --verbose", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, context.getString(R.string.settings_verbose_toast), Toast.LENGTH_SHORT).show()
                     },
                 )
                 OutlinedButton(
@@ -608,44 +656,47 @@ fun SettingsScreen(
                             context.startActivity(intent)
                         }
                     },
-                    shape = RoundedCornerShape(10.dp),
+                    shape = CircleShape,
                 ) {
                     Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Revisar exención de batería")
+                    Text(stringResource(R.string.settings_battery_btn))
                 }
             }
 
             // Live Logs Console Card
-            SectionCard(title = "Consola de logs en vivo (${logLines.size})") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionCard(title = stringResource(R.string.settings_logs_card, logLines.size)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedButton(
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("Spoticast Logs", LogStore.exportLastAsText(200)))
-                            Toast.makeText(context, "Últimas 200 líneas copiadas", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, context.getString(R.string.settings_logs_copied_200), Toast.LENGTH_SHORT).show()
                         },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = CircleShape,
                     ) {
                         Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Copiar últimos 200")
+                        Text(stringResource(R.string.settings_logs_copy_200))
                     }
                     OutlinedButton(
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("Spoticast Logs", LogStore.exportAsText()))
-                            Toast.makeText(context, "Todos los logs copiados", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, context.getString(R.string.settings_logs_copied_all), Toast.LENGTH_SHORT).show()
                         },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = CircleShape,
                     ) {
-                        Text("Todo")
+                        Text(stringResource(R.string.settings_logs_copy_all))
                     }
-                    OutlinedButton(
+                    FilledTonalIconButton(
                         onClick = { LogStore.clear() },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = CircleShape,
                     ) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                 }
 
@@ -660,12 +711,17 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 180.dp, max = 300.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(Color(0xFF07080A))
-                        .padding(10.dp),
+                        .padding(12.dp),
                 ) {
                     if (logLines.isEmpty()) {
-                        Text("Sin eventos todavía...", color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                        Text(
+                            stringResource(R.string.settings_logs_empty),
+                            color = TextSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                        )
                     } else {
                         LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             items(logLines) { line ->
@@ -694,11 +750,12 @@ fun SettingsScreen(
     if (showApiKeyDialog) {
         AlertDialog(
             onDismissRequest = { showApiKeyDialog = false },
-            title = { Text("Actualizar API Key") },
+            shape = RoundedCornerShape(28.dp),
+            title = { Text(stringResource(R.string.dialog_api_key_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Pega tu nueva clave spak_... de Spotify for Developers. Se guardará cifrada con EncryptedSharedPreferences.",
+                        stringResource(R.string.dialog_api_key_desc),
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                     )
@@ -707,6 +764,7 @@ fun SettingsScreen(
                         onValueChange = { apiKeyDraft = it },
                         placeholder = { Text("spak_...") },
                         singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -719,15 +777,16 @@ fun SettingsScreen(
                         app.preferences.saveApiKey(apiKeyDraft)
                         showApiKeyDialog = false
                         SoloistService.restart(context)
-                        Toast.makeText(context, "API key guardada y servicio reiniciado", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, context.getString(R.string.dialog_api_key_saved), Toast.LENGTH_SHORT).show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen),
+                    shape = CircleShape,
                 ) {
-                    Text("Guardar")
+                    Text(stringResource(R.string.common_save))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showApiKeyDialog = false }) { Text("Cancelar") }
+                TextButton(onClick = { showApiKeyDialog = false }) { Text(stringResource(R.string.common_cancel)) }
             },
         )
     }
@@ -740,11 +799,11 @@ private fun SectionCard(
 ) {
     Surface(
         color = SurfaceCard,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(28.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
+            modifier = Modifier.padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(title, style = MaterialTheme.typography.titleLarge, color = TextPrimary)

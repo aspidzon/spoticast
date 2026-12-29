@@ -27,10 +27,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.spoticast.app.R
+import dev.spoticast.app.ui.components.spoticastSafeArea
 import dev.spoticast.app.ui.theme.SpotifyGreen
 import dev.spoticast.app.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
@@ -45,8 +49,11 @@ fun ScreensaverOverlay(
     isConnected: Boolean,
     onDismiss: () -> Unit,
 ) {
-    var timeText by remember { mutableStateOf(formatTime()) }
-    var dateText by remember { mutableStateOf(formatDate()) }
+    val context = LocalContext.current
+    val currentLocale = context.resources.configuration.locales[0] ?: Locale.getDefault()
+
+    var timeText by remember(currentLocale) { mutableStateOf(formatTime(currentLocale)) }
+    var dateText by remember(currentLocale) { mutableStateOf(formatDate(currentLocale)) }
     var shiftStep by remember { mutableIntStateOf(0) }
 
     // Subtle pixel-shift offsets every 60 seconds to prevent OLED burn-in
@@ -60,11 +67,11 @@ fun ScreensaverOverlay(
         )
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(currentLocale) {
         var seconds = 0
         while (true) {
-            timeText = formatTime()
-            dateText = formatDate()
+            timeText = formatTime(currentLocale)
+            dateText = formatDate(currentLocale)
             if (seconds > 0 && seconds % 60 == 0) {
                 shiftStep = (shiftStep + 1) % shifts.size
             }
@@ -92,7 +99,8 @@ fun ScreensaverOverlay(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onDismiss,
-            ),
+            )
+            .spoticastSafeArea(),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -111,7 +119,7 @@ fun ScreensaverOverlay(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = dateText.replaceFirstChar { it.uppercase() },
+                text = dateText.replaceFirstChar { it.uppercase(currentLocale) },
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Normal),
                 color = TextSecondary.copy(alpha = 0.7f),
             )
@@ -127,7 +135,7 @@ fun ScreensaverOverlay(
                         .background(if (isConnected) SpotifyGreen.copy(alpha = 0.7f) else TextSecondary.copy(alpha = 0.4f)),
                 )
                 Text(
-                    text = "$deviceName · Toca para volver",
+                    text = stringResource(R.string.screensaver_hint, deviceName),
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary.copy(alpha = 0.5f),
                 )
@@ -136,5 +144,8 @@ fun ScreensaverOverlay(
     }
 }
 
-private fun formatTime(): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-private fun formatDate(): String = SimpleDateFormat("EEEE, d 'de' MMMM", Locale("es")).format(Date())
+private fun formatTime(locale: Locale): String = SimpleDateFormat("HH:mm", locale).format(Date())
+private fun formatDate(locale: Locale): String {
+    val pattern = if (locale.language.startsWith("es")) "EEEE, d 'de' MMMM" else "EEEE, MMMM d"
+    return SimpleDateFormat(pattern, locale).format(Date())
+}
