@@ -1,7 +1,9 @@
 package dev.spoticast.app
 
+import android.media.AudioDeviceInfo
 import dev.spoticast.app.ui.components.ConnectFeedbackEngine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -30,20 +32,21 @@ class ConnectFeedbackTest {
     }
 
     @Test
-    fun reversesStereoPcmPreservingChannelPairs() {
-        // 32 stereo frames so middle frames are untouched by edge anti-click fades
-        val input = ShortArray(64) { idx ->
-            val frame = idx / 2
-            val isRight = idx % 2 == 1
-            if (isRight) (-(frame + 1) * 100).toShort() else ((frame + 1) * 100).toShort()
-        }
-        val rev = ConnectFeedbackEngine.reverseStereoPcm(input)
-        assertEquals(input.size, rev.size)
+    fun classifiesExternalVsInternalMediaOutputsCorrectly() {
+        // External outputs -> deep sub-bass asset
+        assertTrue(ConnectFeedbackEngine.isExternalMediaOutputType(AudioDeviceInfo.TYPE_WIRED_HEADPHONES))
+        assertTrue(ConnectFeedbackEngine.isExternalMediaOutputType(AudioDeviceInfo.TYPE_WIRED_HEADSET))
+        assertTrue(ConnectFeedbackEngine.isExternalMediaOutputType(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP))
+        assertTrue(ConnectFeedbackEngine.isExternalMediaOutputType(AudioDeviceInfo.TYPE_USB_HEADSET))
+        assertTrue(ConnectFeedbackEngine.isExternalMediaOutputType(AudioDeviceInfo.TYPE_USB_DEVICE))
+        assertTrue(ConnectFeedbackEngine.isExternalMediaOutputType(AudioDeviceInfo.TYPE_HDMI))
+        assertTrue(ConnectFeedbackEngine.isExternalMediaOutputType(AudioDeviceInfo.TYPE_AUX_LINE))
+        assertTrue(ConnectFeedbackEngine.isExternalMediaOutputType(AudioDeviceInfo.TYPE_BLE_SPEAKER))
 
-        // Check a middle frame (frame 15 in rev comes from frame 16 in input)
-        val midFrame = 15
-        val srcFrame = 31 - midFrame
-        assertEquals(input[srcFrame * 2], rev[midFrame * 2])
-        assertEquals(input[srcFrame * 2 + 1], rev[midFrame * 2 + 1])
+        // Built-in phone speakers & non-media SCO -> brighter phone-speaker asset
+        assertFalse(ConnectFeedbackEngine.isExternalMediaOutputType(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
+        assertFalse(ConnectFeedbackEngine.isExternalMediaOutputType(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
+        assertFalse(ConnectFeedbackEngine.isExternalMediaOutputType(AudioDeviceInfo.TYPE_BLUETOOTH_SCO))
+        assertFalse(ConnectFeedbackEngine.isExternalMediaOutputType(AudioDeviceInfo.TYPE_UNKNOWN))
     }
 }
