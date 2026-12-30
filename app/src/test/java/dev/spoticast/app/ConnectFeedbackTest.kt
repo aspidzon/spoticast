@@ -28,4 +28,22 @@ class ConnectFeedbackTest {
         assertTrue("Forward peak too quiet: $fwdPeak", fwdPeak > 15_000)
         assertTrue("Reverse peak too quiet: $revPeak", revPeak > 15_000)
     }
+
+    @Test
+    fun reversesStereoPcmPreservingChannelPairs() {
+        // 32 stereo frames so middle frames are untouched by edge anti-click fades
+        val input = ShortArray(64) { idx ->
+            val frame = idx / 2
+            val isRight = idx % 2 == 1
+            if (isRight) (-(frame + 1) * 100).toShort() else ((frame + 1) * 100).toShort()
+        }
+        val rev = ConnectFeedbackEngine.reverseStereoPcm(input)
+        assertEquals(input.size, rev.size)
+
+        // Check a middle frame (frame 15 in rev comes from frame 16 in input)
+        val midFrame = 15
+        val srcFrame = 31 - midFrame
+        assertEquals(input[srcFrame * 2], rev[midFrame * 2])
+        assertEquals(input[srcFrame * 2 + 1], rev[midFrame * 2 + 1])
+    }
 }

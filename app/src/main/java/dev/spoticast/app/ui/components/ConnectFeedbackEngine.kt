@@ -4,30 +4,42 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.media.MediaPlayer
 import android.os.Build
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import dev.spoticast.app.R
+import dev.spoticast.app.runtime.LogStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.GZIPInputStream
 import kotlin.math.PI
 import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.tanh
 
 /**
- * Plays the bundled Spoticast cast sound assets (forward & reversed) paired with
- * a strong continuous vibration waveform synchronized to the audio's RMS envelope.
- * Falls back to a synthesized analog bass sweep if MediaPlayer cannot initialize.
+ * Plays the bundled Spoticast cast sound (forward & reversed) directly through
+ * Android's streaming [AudioTrack] (USAGE_MEDIA / CONTENT_TYPE_MUSIC) — the exact
+ * same audio pipeline used by [dev.spoticast.app.bridge.AudioBridgeServer] — so it
+ * works identically on Android 8–16 (including Snapdragon One UI 6/7/8 devices like
+ * Galaxy S23) without MediaPlayer/NuPlayer or MODE_STATIC buffer limitations.
  */
 object ConnectFeedbackEngine {
 
     const val FORWARD_DURATION_MS = 2160
-    const val REVERSE_DURATION_MS = 2120
+    const val REVERSE_DURATION_MS = 2160
 
     private const val SAMPLE_RATE = 44100
     private val TWO_PI = 2.0 * PI
@@ -38,7 +50,6 @@ object ConnectFeedbackEngine {
     @Volatile
     private var cachedReversePcm: ShortArray? = null
 
-    private val activePlayer = AtomicReference<MediaPlayer?>(null)
     private val activeTrack = AtomicReference<AudioTrack?>(null)
 
     suspend fun play(context: Context, reverse: Boolean) {
@@ -47,22 +58,13 @@ object ConnectFeedbackEngine {
 
         triggerVibration(appContext, reverse = reverse, durationMs = durationMs)
 
-        val playedRaw = withContext(Dispatchers.IO) {
-            playBundledRawSound(appContext, reverse = reverse)
-        }
-        if (playedRaw) return
-
-        // Graceful synthesized fallback if MediaPlayer fails on a specific device
         val pcm = withContext(Dispatchers.Default) {
-            if (reverse) {
-                cachedReversePcm ?: synthesizeBassSweep(durationMs = durationMs, reverse = true)
-                    .also { cachedReversePcm = it }
-            } else {
-                cachedForwardPcm ?: synthesizeBassSweep(durationMs = durationMs, reverse = false)
-                    .also { cachedForwardPcm = it }
-            }
+            loadOrSynthesizePcm(appContext, reverse = reverse, fallbackDurationMs = durationMs)
         }
-        playStaticPcm(pcm)
+
+        withContext(Dispatchers.IO) {
+            playStreamPcm(pcm, reverse = reverse)
+        }
     }
 
     fun stop(context: Context) {
@@ -73,86 +75,157 @@ object ConnectFeedbackEngine {
     }
 
     private fun releaseActiveAudio() {
-        activePlayer.getAndSet(null)?.let { mp ->
-            runCatching {
-                if (mp.isPlaying) mp.stop()
-            }
-            runCatching { mp.release() }
-        }
         activeTrack.getAndSet(null)?.let { track ->
             runCatching {
-                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) track.stop()
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    track.pause()
+                    track.flush()
+                    track.stop()
+                }
             }
             runCatching { track.release() }
         }
     }
 
-    private fun playBundledRawSound(context: Context, reverse: Boolean): Boolean {
-        releaseActiveAudio()
-        val resId = if (reverse) R.raw.spoticast_cast_reverse else R.raw.spoticast_cast
-        return runCatching {
-            val afd = context.resources.openRawResourceFd(resId) ?: return false
-            val player = MediaPlayer()
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            player.setAudioAttributes(attrs)
-            afd.use {
-                player.setDataSource(it.fileDescriptor, it.startOffset, it.length)
-            }
-            player.setVolume(1.0f, 1.0f)
-            player.setOnCompletionListener { mp ->
-                activePlayer.compareAndSet(mp, null)
-                runCatching { mp.release() }
-            }
-            player.setOnErrorListener { mp, _, _ ->
-                activePlayer.compareAndSet(mp, null)
-                runCatching { mp.release() }
-                true
-            }
-            player.prepare()
-            activePlayer.set(player)
-            player.start()
-            true
-        }.getOrDefault(false)
+    private fun loadOrSynthesizePcm(
+        context: Context,
+        reverse: Boolean,
+        fallbackDurationMs: Int,
+    ): ShortArray {
+        val forward = cachedForwardPcm ?: run {
+            val decoded = runCatching { decodeBundledGzipPcm(context) }
+                .onFailure { err ->
+                    LogStore.warn("Feedback", "No se pudo decodificar PCM empaquetado, usando sintetizador: ${err.message}")
+                }
+                .getOrNull()
+                ?.takeIf { it.size >= 4096 }
+                ?: synthesizeBassSweep(durationMs = fallbackDurationMs, reverse = false)
+            cachedForwardPcm = decoded
+            decoded
+        }
+        if (!reverse) return forward
+        return cachedReversePcm ?: reverseStereoPcm(forward).also { cachedReversePcm = it }
     }
 
-    private fun playStaticPcm(pcm: ShortArray) {
-        releaseActiveAudio()
-        runCatching {
-            val byteSize = pcm.size * 2
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            val format = AudioFormat.Builder()
-                .setSampleRate(SAMPLE_RATE)
-                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .build()
+    private fun decodeBundledGzipPcm(context: Context): ShortArray {
+        val rawBytes = context.resources.openRawResource(R.raw.spoticast_cast_pcm).use { raw ->
+            GZIPInputStream(raw).use { gz ->
+                val out = ByteArrayOutputStream(384 * 1024)
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = gz.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
+        }
+        val sampleCount = rawBytes.size / 2
+        val shorts = ShortArray(sampleCount)
+        ByteBuffer.wrap(rawBytes, 0, sampleCount * 2)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .asShortBuffer()
+            .get(shorts)
+        return shorts
+    }
 
-            val track = AudioTrack.Builder()
+    /**
+     * Reverses a stereo interleaved 16-bit PCM array frame-by-frame while preserving
+     * left/right channel order, and applies gentle anti-click edge fades.
+     */
+    internal fun reverseStereoPcm(stereoPcm: ShortArray): ShortArray {
+        val frameCount = stereoPcm.size / 2
+        val out = ShortArray(frameCount * 2)
+        val fadeInFrames = min(frameCount / 8, (SAMPLE_RATE * 0.025).toInt()).coerceAtLeast(1)
+        val fadeOutFrames = min(frameCount / 8, (SAMPLE_RATE * 0.055).toInt()).coerceAtLeast(1)
+
+        for (i in 0 until frameCount) {
+            val srcFrame = frameCount - 1 - i
+            var gain = 1.0
+            if (i < fadeInFrames) {
+                gain = i.toDouble() / fadeInFrames.toDouble()
+            } else if (i > frameCount - fadeOutFrames) {
+                gain = ((frameCount - i).toDouble() / fadeOutFrames.toDouble()).coerceIn(0.0, 1.0)
+            }
+            out[i * 2] = (stereoPcm[srcFrame * 2] * gain).toInt().coerceIn(-32768, 32767).toShort()
+            out[i * 2 + 1] = (stereoPcm[srcFrame * 2 + 1] * gain).toInt().coerceIn(-32768, 32767).toShort()
+        }
+        return out
+    }
+
+    private suspend fun playStreamPcm(pcm: ShortArray, reverse: Boolean) {
+        releaseActiveAudio()
+        if (pcm.isEmpty()) return
+
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        val format = AudioFormat.Builder()
+            .setSampleRate(SAMPLE_RATE)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .build()
+
+        val minBuf = AudioTrack.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(8192)
+        val bufBytes = max(minBuf * 2, 32 * 1024)
+
+        val track = runCatching {
+            AudioTrack.Builder()
                 .setAudioAttributes(attrs)
                 .setAudioFormat(format)
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .setBufferSizeInBytes(byteSize)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(bufBytes)
                 .build()
+        }.onFailure { err ->
+            LogStore.warn("Feedback", "Error creando AudioTrack para sonido de conexión: ${err.message}")
+        }.getOrNull() ?: return
 
-            if (track.state != AudioTrack.STATE_INITIALIZED) {
-                track.release()
-                return
-            }
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            LogStore.warn("Feedback", "AudioTrack no inicializado (state=${track.state})")
+            runCatching { track.release() }
+            return
+        }
 
-            val written = track.write(pcm, 0, pcm.size)
-            if (written <= 0) {
-                track.release()
-                return
-            }
-
-            track.setVolume(0.92f)
-            activeTrack.set(track)
+        activeTrack.set(track)
+        try {
+            track.setVolume(AudioTrack.getMaxVolume())
             track.play()
+
+            val chunkSamples = 4096 // ~46 ms of stereo 44.1 kHz PCM
+            var offset = 0
+            while (offset < pcm.size) {
+                currentCoroutineContext().ensureActive()
+                if (activeTrack.get() !== track) break
+                val count = min(chunkSamples, pcm.size - offset)
+                val written = track.write(pcm, offset, count, AudioTrack.WRITE_BLOCKING)
+                if (written < 0) {
+                    LogStore.warn("Feedback", "AudioTrack.write devolvió error $written")
+                    break
+                }
+                offset += written
+            }
+            // Write brief trailing silence so the hardware buffer finishes draining cleanly
+            if (activeTrack.get() === track) {
+                val tailSilence = ShortArray(4096)
+                runCatching { track.write(tailSilence, 0, tailSilence.size, AudioTrack.WRITE_BLOCKING) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            LogStore.warn("Feedback", "Error reproduciendo sonido de conexión (reverse=$reverse): ${e.message}")
+        } finally {
+            activeTrack.compareAndSet(track, null)
+            runCatching {
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    track.stop()
+                }
+            }
+            runCatching { track.release() }
         }
     }
 
@@ -176,8 +249,6 @@ object ConnectFeedbackEngine {
             vibrator.cancel()
 
             val effect = if (vibrator.hasAmplitudeControl()) {
-                // Amplitudes tightly matched to spoticast_cast.ogg RMS envelope:
-                // rise (0..0.75s) -> full-power sustained sub-bass (0.75..1.72s) -> warm settle
                 val forwardCurve = intArrayOf(
                     75, 95, 120, 148, 178, 210, 238, 255,
                     255, 255, 255, 255, 255, 255, 255, 255,
@@ -192,7 +263,6 @@ object ConnectFeedbackEngine {
                 val timings = LongArray(amplitudes.size) { stepMs }
                 VibrationEffect.createWaveform(timings, amplitudes, -1)
             } else {
-                // Strong continuous fallback for legacy ERM motors without amplitude control
                 if (!reverse) {
                     val mainHold = (durationMs - 240L).coerceAtLeast(600L)
                     VibrationEffect.createWaveform(
@@ -204,21 +274,24 @@ object ConnectFeedbackEngine {
                 }
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val vibAttrs = VibrationAttributes.Builder()
+                    .setUsage(VibrationAttributes.USAGE_MEDIA)
+                    .build()
+                vibrator.vibrate(effect, vibAttrs)
+            } else {
                 val audioAttrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
                 vibrator.vibrate(effect, audioAttrs)
-            } else {
-                vibrator.vibrate(durationMs.toLong())
             }
         }
     }
 
     /**
-     * Synthesizes a fallback stereo 16-bit PCM analog bass sweep if MediaPlayer cannot
-     * load the bundled raw audio resource.
+     * Synthesizes a fallback stereo 16-bit PCM analog bass sweep if decoding the
+     * bundled raw PCM resource fails.
      */
     internal fun synthesizeBassSweep(durationMs: Int, reverse: Boolean): ShortArray {
         val totalFrames = ((SAMPLE_RATE.toLong() * durationMs) / 1000L).toInt().coerceAtLeast(1)
