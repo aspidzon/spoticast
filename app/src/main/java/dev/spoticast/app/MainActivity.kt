@@ -32,7 +32,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import dev.spoticast.app.service.ServiceStateHolder
 import dev.spoticast.app.service.ServiceStatus
 import dev.spoticast.app.service.SoloistService
-import dev.spoticast.app.ui.components.CameraConnectWaveOverlay
+import dev.spoticast.app.ui.components.AirDropConnectContainer
 import dev.spoticast.app.ui.components.LocalFullscreenImmersive
 import dev.spoticast.app.ui.nowplaying.NowPlayingScreen
 import dev.spoticast.app.ui.onboarding.OnboardingScreen
@@ -166,7 +166,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    AirDropConnectContainer(
+                        triggerNonce = waveTriggerNonce,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                         BackHandler(enabled = currentScreen == AppScreen.SETTINGS) {
                             lastInteractionMs = System.currentTimeMillis()
                             currentScreen = AppScreen.NOW_PLAYING
@@ -271,9 +274,6 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
-
-                        // Full-screen additive light wave anchored to the physical camera cutout
-                        CameraConnectWaveOverlay(triggerNonce = waveTriggerNonce)
                     }
                 }
             }

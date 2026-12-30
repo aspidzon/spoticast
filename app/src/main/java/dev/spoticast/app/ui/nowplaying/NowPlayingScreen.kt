@@ -737,28 +737,27 @@ fun NowPlayingScreen(
             }
 
             if (isLandscape) {
-                // Landscape: full-height square cover on the left; 4 top-right pills + raised title + controls on the right
+                // Landscape: lock left cover and right column to the EXACT same height (coverSize)
+                // so the top of the cover & top of the 4 buttons (and bottom of cover & volume pill)
+                // are always perfectly aligned in every orientation and aspect ratio.
+                val rowGap = 28.dp
+                val maxRowWidth = minOf(maxWidth, 1180.dp)
+                val coverSize = minOf(maxHeight, (maxRowWidth - rowGap) * 0.48f).coerceAtLeast(180.dp)
+
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = 1180.dp),
-                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                        .width(maxRowWidth)
+                        .height(coverSize),
+                    horizontalArrangement = Arrangement.spacedBy(rowGap),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(0.47f)
-                            .fillMaxHeight(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        artworkCard(
-                            Modifier.aspectRatio(1f, matchHeightConstraintsFirst = true),
-                        )
-                    }
+                    artworkCard(
+                        Modifier.size(coverSize),
+                    )
 
                     Column(
                         modifier = Modifier
-                            .weight(0.53f)
+                            .weight(1f)
                             .fillMaxHeight(),
                         verticalArrangement = Arrangement.SpaceBetween,
                         horizontalAlignment = Alignment.Start,
