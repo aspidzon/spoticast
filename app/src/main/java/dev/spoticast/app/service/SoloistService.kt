@@ -403,7 +403,7 @@ class SoloistService : Service() {
             }
             bridge.start()
         }
-        dnsBridge = DnsBridgeServer().also { it.start() }
+        dnsBridge = DnsBridgeServer(this).also { it.start() }
     }
 
     private fun restartSupervisor() {

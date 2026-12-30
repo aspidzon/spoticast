@@ -2,6 +2,8 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <signal.h>
@@ -447,4 +449,216 @@ struct hostent *gethostbyname(const char *name) {
     he.h_length = (int)sizeof(struct in_addr);
     he.h_addr_list = addr_list;
     return &he;
+}
+
+/*
+ * Android 13–16 SELinux blocks glibc's NETLINK_ROUTE-based getifaddrs()
+ * (EACCES on netlink_route_socket), leaving Soloist's mDNS responder with zero
+ * local IPv4 addresses. Intercept getifaddrs()/freeifaddrs() and query the same
+ * loopback DnsBridgeServer ("!IFADDRS\n"), which reads active Wi-Fi/Ethernet
+ * addresses from Android's ConnectivityManager.getLinkProperties().
+ */
+
+static void build_ipv4_mask(int prefix_len, struct in_addr *out) {
+    if (prefix_len <= 0) {
+        out->s_addr = 0;
+    } else if (prefix_len >= 32) {
+        out->s_addr = htonl(0xFFFFFFFFU);
+    } else {
+        out->s_addr = htonl(0xFFFFFFFFU << (32 - prefix_len));
+    }
+}
+
+static void build_ipv6_mask(int prefix_len, struct in6_addr *out) {
+    memset(out, 0, sizeof(*out));
+    if (prefix_len < 0) prefix_len = 0;
+    if (prefix_len > 128) prefix_len = 128;
+    int full_bytes = prefix_len / 8;
+    int rem_bits = prefix_len % 8;
+    for (int i = 0; i < full_bytes; i++) {
+        out->s6_addr[i] = 0xFFU;
+    }
+    if (rem_bits > 0 && full_bytes < 16) {
+        out->s6_addr[full_bytes] = (uint8_t)(0xFFU << (8 - rem_bits));
+    }
+}
+
+static struct ifaddrs *alloc_ifaddr_v4(const char *ifname, unsigned int flags,
+                                       const struct in_addr *ip, int prefix_len) {
+    struct ifaddrs *ifa = (struct ifaddrs *)calloc(1, sizeof(*ifa));
+    if (!ifa) return NULL;
+
+    ifa->ifa_name = strdup(ifname);
+    ifa->ifa_flags = flags;
+
+    struct sockaddr_in *sa = (struct sockaddr_in *)calloc(1, sizeof(*sa));
+    struct sockaddr_in *nm = (struct sockaddr_in *)calloc(1, sizeof(*nm));
+    if (!ifa->ifa_name || !sa || !nm) {
+        free(ifa->ifa_name);
+        free(sa);
+        free(nm);
+        free(ifa);
+        return NULL;
+    }
+
+    sa->sin_family = AF_INET;
+    sa->sin_addr = *ip;
+    ifa->ifa_addr = (struct sockaddr *)sa;
+
+    nm->sin_family = AF_INET;
+    build_ipv4_mask(prefix_len, &nm->sin_addr);
+    ifa->ifa_netmask = (struct sockaddr *)nm;
+
+    if (flags & IFF_BROADCAST) {
+        struct sockaddr_in *bc = (struct sockaddr_in *)calloc(1, sizeof(*bc));
+        if (bc) {
+            bc->sin_family = AF_INET;
+            bc->sin_addr.s_addr = (ip->s_addr & nm->sin_addr.s_addr) | (~nm->sin_addr.s_addr);
+            ifa->ifa_broadaddr = (struct sockaddr *)bc;
+        }
+    }
+
+    return ifa;
+}
+
+static struct ifaddrs *alloc_ifaddr_v6(const char *ifname, unsigned int flags,
+                                       const struct in6_addr *ip6, int prefix_len) {
+    struct ifaddrs *ifa = (struct ifaddrs *)calloc(1, sizeof(*ifa));
+    if (!ifa) return NULL;
+
+    ifa->ifa_name = strdup(ifname);
+    ifa->ifa_flags = flags;
+
+    struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)calloc(1, sizeof(*sa6));
+    struct sockaddr_in6 *nm6 = (struct sockaddr_in6 *)calloc(1, sizeof(*nm6));
+    if (!ifa->ifa_name || !sa6 || !nm6) {
+        free(ifa->ifa_name);
+        free(sa6);
+        free(nm6);
+        free(ifa);
+        return NULL;
+    }
+
+    sa6->sin6_family = AF_INET6;
+    sa6->sin6_addr = *ip6;
+    if (IN6_IS_ADDR_LINKLOCAL(ip6)) {
+        sa6->sin6_scope_id = if_nametoindex(ifname);
+    }
+    ifa->ifa_addr = (struct sockaddr *)sa6;
+
+    nm6->sin6_family = AF_INET6;
+    build_ipv6_mask(prefix_len, &nm6->sin6_addr);
+    ifa->ifa_netmask = (struct sockaddr *)nm6;
+    ifa->ifa_broadaddr = NULL;
+
+    return ifa;
+}
+
+static void append_ifaddr(struct ifaddrs **head, struct ifaddrs **tail, struct ifaddrs *node) {
+    if (!node) return;
+    if (!*head) {
+        *head = node;
+        *tail = node;
+    } else {
+        (*tail)->ifa_next = node;
+        *tail = node;
+    }
+}
+
+void freeifaddrs(struct ifaddrs *ifa) {
+    while (ifa) {
+        struct ifaddrs *next = ifa->ifa_next;
+        free(ifa->ifa_name);
+        free(ifa->ifa_addr);
+        free(ifa->ifa_netmask);
+        free(ifa->ifa_broadaddr);
+        free(ifa);
+        ifa = next;
+    }
+}
+
+int getifaddrs(struct ifaddrs **ifap) {
+    if (!ifap) {
+        errno = EINVAL;
+        return -1;
+    }
+    *ifap = NULL;
+
+    struct ifaddrs *head = NULL;
+    struct ifaddrs *tail = NULL;
+
+    int dns_port = get_dns_port();
+    if (dns_port > 0) {
+        int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd >= 0) {
+            struct timeval tv;
+            tv.tv_sec = 4;
+            tv.tv_usec = 0;
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+            struct sockaddr_in addr;
+            memset(&addr, 0, sizeof(addr));
+            addr.sin_family = AF_INET;
+            addr.sin_port = htons((uint16_t)dns_port);
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+            if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 &&
+                send_all(fd, "!IFADDRS\n", 9) == 0) {
+                char resp[16384];
+                size_t total = 0;
+                while (total < sizeof(resp) - 1) {
+                    ssize_t n = recv(fd, resp + total, sizeof(resp) - 1 - total, 0);
+                    if (n < 0) {
+                        if (errno == EINTR) continue;
+                        break;
+                    }
+                    if (n == 0) break;
+                    total += (size_t)n;
+                    resp[total] = '\0';
+                    if (strstr(resp, "\n\n") != NULL || (total == 1 && resp[0] == '\n')) {
+                        break;
+                    }
+                }
+                resp[total] = '\0';
+
+                char *saveptr = NULL;
+                char *line = strtok_r(resp, "\r\n", &saveptr);
+                while (line) {
+                    char ver = 0;
+                    char ifname[64];
+                    char kind[16];
+                    char ipstr[64];
+                    int prefix = 0;
+                    if (sscanf(line, "%c %63s %15s %63s %d", &ver, ifname, kind, ipstr, &prefix) == 5) {
+                        unsigned int flags = (strcmp(kind, "lo") == 0)
+                            ? (IFF_UP | IFF_RUNNING | IFF_LOOPBACK)
+                            : (IFF_UP | IFF_RUNNING | IFF_BROADCAST | IFF_MULTICAST);
+                        if (ver == '4') {
+                            struct in_addr a4;
+                            if (inet_pton(AF_INET, ipstr, &a4) == 1) {
+                                append_ifaddr(&head, &tail, alloc_ifaddr_v4(ifname, flags, &a4, prefix));
+                            }
+                        } else if (ver == '6') {
+                            struct in6_addr a6;
+                            if (inet_pton(AF_INET6, ipstr, &a6) == 1) {
+                                append_ifaddr(&head, &tail, alloc_ifaddr_v6(ifname, flags, &a6, prefix));
+                            }
+                        }
+                    }
+                    line = strtok_r(NULL, "\r\n", &saveptr);
+                }
+            }
+            close(fd);
+        }
+    }
+
+    if (!head) {
+        struct in_addr lo4;
+        lo4.s_addr = htonl(INADDR_LOOPBACK);
+        append_ifaddr(&head, &tail, alloc_ifaddr_v4("lo", IFF_UP | IFF_RUNNING | IFF_LOOPBACK, &lo4, 8));
+    }
+
+    *ifap = head;
+    return 0;
 }

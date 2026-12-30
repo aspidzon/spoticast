@@ -214,6 +214,16 @@ build_abi() {
         exit 1
     fi
     echo "  -- Verified ZERO undefined pa_* symbols!"
+
+    local COMPAT_SYMS
+    COMPAT_SYMS="$(${NM} -D --defined-only "${OUT_DIR}/libspoticast_compat.so" | awk '{print $3}')"
+    for csym in getaddrinfo freeaddrinfo gethostbyname getifaddrs freeifaddrs; do
+        if ! grep -qx "${csym}" <<< "${COMPAT_SYMS}"; then
+            echo "ERROR: Missing exported symbol ${csym} in ${ANDROID_ABI}/libspoticast_compat.so" >&2
+            exit 1
+        fi
+    done
+    echo "  -- Verified compat shim exports (getaddrinfo, freeaddrinfo, gethostbyname, getifaddrs, freeifaddrs)!"
     ls -lh "${OUT_DIR}"
 }
 
