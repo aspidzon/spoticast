@@ -1,6 +1,8 @@
 package dev.spoticast.app.ui.nowplaying
 
 import android.graphics.Bitmap
+import android.os.SystemClock
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -8,14 +10,18 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CastConnected
@@ -120,6 +127,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+private enum class CoverGestureMode {
+    PENDING,
+    SWIPE,
+    VOLUME,
+    DONE,
+}
 
 private data class LoadedCover(
     val url: String,
@@ -151,6 +168,7 @@ fun NowPlayingScreen(
     playback: PlaybackUiState,
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
+    onPreviousTrack: () -> Unit = onPrevious,
     onNext: () -> Unit,
     onSeek: (Long) -> Unit,
     onVolumeChange: (Int) -> Unit,
@@ -256,18 +274,33 @@ fun NowPlayingScreen(
         }
     }
 
-    // Cover swipe drag state
+    // Cover swipe + short press-and-hold volume gesture state
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     val animatedDragX by animateFloatAsState(
         targetValue = dragOffsetX,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "cover-drag",
     )
+    var isVolumeGestureActive by remember { mutableStateOf(false) }
+    var volumeGestureLevel by remember { mutableFloatStateOf(playback.volume.toFloat()) }
+    val coverPressScale by animateFloatAsState(
+        targetValue = if (isVolumeGestureActive) 0.95f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "cover-press-scale",
+    )
+    val displayedVolume = if (isVolumeGestureActive) {
+        volumeGestureLevel.roundToInt().coerceIn(0, 100)
+    } else {
+        playback.volume
+    }
     val latestHasTrack by rememberUpdatedState(playback.hasTrack)
     val latestPlayPause by rememberUpdatedState(onPlayPause)
     val latestNext by rememberUpdatedState(onNext)
-    val latestPrevious by rememberUpdatedState(onPrevious)
+    val latestPreviousTrack by rememberUpdatedState(onPreviousTrack)
+    val latestVolume by rememberUpdatedState(playback.volume)
+    val latestVolumeChange by rememberUpdatedState(onVolumeChange)
     val latestUserInteraction by rememberUpdatedState(onUserInteraction)
+    val latestHaptic by rememberUpdatedState(haptic)
 
     val effectivePosMs = playback.currentPositionMs(nowMs)
     val durationMs = playback.durationMs.coerceAtLeast(0L)
@@ -301,6 +334,11 @@ fun NowPlayingScreen(
             contentAlignment = Alignment.Center,
         ) {
             val isLandscape = maxWidth > maxHeight
+            val latestVolumeDragRangePx by rememberUpdatedState(
+                with(density) {
+                    minOf(maxHeight * 0.52f, 260.dp).coerceAtLeast(150.dp).toPx()
+                },
+            )
 
             val dotColor = when {
                 serviceSnapshot.status == ServiceStatus.EXPIRED -> WarningAmber
@@ -470,41 +508,157 @@ fun NowPlayingScreen(
                         .graphicsLayer {
                             translationX = animatedDragX * 0.45f
                             rotationZ = (animatedDragX / 40f).coerceIn(-6f, 6f)
+                            scaleX = coverPressScale
+                            scaleY = coverPressScale
                         }
                         .pointerInput(Unit) {
-                            detectTapGestures(
-                                onTap = {
-                                    if (latestHasTrack) {
-                                        latestUserInteraction()
-                                        latestPlayPause()
-                                    }
-                                },
-                            )
-                        }
-                        .pointerInput(Unit) {
-                            detectHorizontalDragGestures(
-                                onHorizontalDrag = { _, dragAmount ->
-                                    if (latestHasTrack) {
-                                        dragOffsetX = (dragOffsetX + dragAmount).coerceIn(-220f, 220f)
-                                    }
-                                },
-                                onDragEnd = {
-                                    if (latestHasTrack) {
-                                        when {
-                                            dragOffsetX < -swipeThresholdPx -> {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                if (!latestHasTrack) return@awaitEachGesture
+
+                                val touchSlop = viewConfiguration.touchSlop
+                                val holdTimeoutMs = 180L
+                                val downUptimeMs = SystemClock.uptimeMillis()
+                                var mode = CoverGestureMode.PENDING
+                                var initialVerticalDelta = 0f
+
+                                try {
+                                    while (mode == CoverGestureMode.PENDING) {
+                                        val remaining = holdTimeoutMs - (SystemClock.uptimeMillis() - downUptimeMs)
+                                        if (remaining <= 0L) {
+                                            mode = CoverGestureMode.VOLUME
+                                            break
+                                        }
+                                        val event = withTimeoutOrNull(remaining) {
+                                            awaitPointerEvent()
+                                        }
+                                        if (event == null) {
+                                            mode = CoverGestureMode.VOLUME
+                                            break
+                                        }
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                        if (change == null || !change.pressed) {
+                                            if (change != null && !change.isConsumed) {
+                                                change.consume()
                                                 latestUserInteraction()
-                                                latestNext()
+                                                latestPlayPause()
                                             }
-                                            dragOffsetX > swipeThresholdPx -> {
-                                                latestUserInteraction()
-                                                latestPrevious()
+                                            mode = CoverGestureMode.DONE
+                                            break
+                                        }
+                                        val totalDx = change.position.x - down.position.x
+                                        val totalDy = change.position.y - down.position.y
+                                        val dist = hypot(totalDx.toDouble(), totalDy.toDouble()).toFloat()
+                                        if (dist > touchSlop) {
+                                            if (abs(totalDx) >= abs(totalDy)) {
+                                                mode = CoverGestureMode.SWIPE
+                                                change.consume()
+                                                dragOffsetX = totalDx.coerceIn(-220f, 220f)
+                                            } else {
+                                                mode = CoverGestureMode.VOLUME
+                                                initialVerticalDelta = totalDy
+                                                change.consume()
                                             }
                                         }
                                     }
+
+                                    when (mode) {
+                                        CoverGestureMode.SWIPE -> {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                if (change == null || !change.pressed) {
+                                                    val completedCleanly = change != null && !change.isConsumed
+                                                    if (completedCleanly) {
+                                                        change.consume()
+                                                        if (latestHasTrack) {
+                                                            when {
+                                                                dragOffsetX < -swipeThresholdPx -> {
+                                                                    latestUserInteraction()
+                                                                    latestNext()
+                                                                }
+                                                                dragOffsetX > swipeThresholdPx -> {
+                                                                    latestUserInteraction()
+                                                                    latestPreviousTrack()
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    break
+                                                }
+                                                val deltaX = change.position.x - change.previousPosition.x
+                                                change.consume()
+                                                dragOffsetX = (dragOffsetX + deltaX).coerceIn(-220f, 220f)
+                                            }
+                                        }
+
+                                        CoverGestureMode.VOLUME -> {
+                                            val startRangePx = latestVolumeDragRangePx.coerceAtLeast(1f)
+                                            var currentVol = (
+                                                latestVolume.toFloat() -
+                                                    (initialVerticalDelta / startRangePx) * 100f
+                                                ).coerceIn(0f, 100f)
+                                            volumeGestureLevel = currentVol
+                                            isVolumeGestureActive = true
+                                            latestUserInteraction()
+                                            latestHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+
+                                            var lastSentVol = latestVolume
+                                            var lastSendUptimeMs = 0L
+
+                                            fun dispatchVolume(force: Boolean) {
+                                                val rounded = currentVol.roundToInt().coerceIn(0, 100)
+                                                val now = SystemClock.uptimeMillis()
+                                                if (rounded != lastSentVol && (force || now - lastSendUptimeMs >= 40L)) {
+                                                    val hitBoundary = (rounded == 0 && lastSentVol > 0) ||
+                                                        (rounded == 100 && lastSentVol < 100)
+                                                    if (hitBoundary) {
+                                                        latestHaptic.performHapticFeedback(
+                                                            HapticFeedbackType.TextHandleMove,
+                                                        )
+                                                    }
+                                                    lastSentVol = rounded
+                                                    lastSendUptimeMs = now
+                                                    latestUserInteraction()
+                                                    latestVolumeChange(rounded)
+                                                }
+                                            }
+
+                                            if (initialVerticalDelta != 0f) {
+                                                dispatchVolume(force = true)
+                                            }
+
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                if (change == null || !change.pressed) {
+                                                    if (change != null && !change.isConsumed) {
+                                                        change.consume()
+                                                    }
+                                                    dispatchVolume(force = true)
+                                                    latestUserInteraction()
+                                                    break
+                                                }
+                                                val deltaY = change.position.y - change.previousPosition.y
+                                                change.consume()
+                                                if (deltaY != 0f) {
+                                                    val activeRangePx = latestVolumeDragRangePx.coerceAtLeast(1f)
+                                                    currentVol = (
+                                                        currentVol - (deltaY / activeRangePx) * 100f
+                                                        ).coerceIn(0f, 100f)
+                                                    volumeGestureLevel = currentVol
+                                                    dispatchVolume(force = false)
+                                                }
+                                            }
+                                        }
+
+                                        CoverGestureMode.PENDING, CoverGestureMode.DONE -> Unit
+                                    }
+                                } finally {
                                     dragOffsetX = 0f
-                                },
-                                onDragCancel = { dragOffsetX = 0f },
-                            )
+                                    isVolumeGestureActive = false
+                                }
+                            }
                         },
                 ) {
                     Crossfade(
@@ -704,7 +858,7 @@ fun NowPlayingScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.VolumeDown, contentDescription = null, tint = TextSecondary)
                         Slider(
-                            value = playback.volume.toFloat(),
+                            value = displayedVolume.toFloat(),
                             valueRange = 0f..100f,
                             onValueChange = { v ->
                                 onUserInteraction()
@@ -719,7 +873,7 @@ fun NowPlayingScreen(
                         )
                         Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, tint = TextSecondary)
                         Text(
-                            "${playback.volume}%",
+                            "${displayedVolume}%",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                             modifier = Modifier.width(38.dp),
@@ -908,6 +1062,31 @@ fun NowPlayingScreen(
                 }
             }
         }
+
+        // Full-screen darkened giant volume slider overlay while holding the cover
+        AnimatedVisibility(
+            visible = isVolumeGestureActive,
+            enter = fadeIn(animationSpec = tween(140)),
+            exit = fadeOut(animationSpec = tween(180)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            VolumeGestureOverlay(
+                volumeFloat = volumeGestureLevel,
+                accentColor = ambientAccent,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .animateEnterExit(
+                        enter = scaleIn(
+                            initialScale = 0.94f,
+                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        ),
+                        exit = scaleOut(
+                            targetScale = 0.96f,
+                            animationSpec = tween(160),
+                        ),
+                    ),
+            )
+        }
     }
 
     // Rename device popup (triggered by long-pressing the top-left name pill)
@@ -1088,6 +1267,113 @@ private data class Quint<A, B, C, D, E>(
     val fourth: D,
     val fifth: E,
 )
+
+@Composable
+private fun VolumeGestureOverlay(
+    volumeFloat: Float,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val clamped = volumeFloat.coerceIn(0f, 100f)
+    val volumeInt = clamped.roundToInt().coerceIn(0, 100)
+    val fillFraction = (clamped / 100f).coerceIn(0f, 1f)
+    val fillColor = if (accentColor.luminance() < 0.28f) {
+        Color.White.copy(alpha = 0.92f)
+    } else {
+        accentColor
+    }
+    val lightFill = fillColor.luminance() > 0.45f
+    val bottomIconTint = if (fillFraction > 0.16f && lightFill) {
+        Color(0xFF0A0C10)
+    } else {
+        Color.White
+    }
+    val topIconTint = if (fillFraction > 0.84f && lightFill) {
+        Color(0xFF0A0C10).copy(alpha = 0.65f)
+    } else {
+        Color.White.copy(alpha = 0.38f)
+    }
+    val volumeIcon = when {
+        volumeInt == 0 -> Icons.AutoMirrored.Rounded.VolumeOff
+        volumeInt <= 45 -> Icons.AutoMirrored.Rounded.VolumeDown
+        else -> Icons.AutoMirrored.Rounded.VolumeUp
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.80f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        BoxWithConstraints(
+            modifier = modifier
+                .spoticastSafeArea(defaultHorizontal = 24.dp, defaultVertical = 16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val isLandscape = maxWidth > maxHeight
+            val sliderWidth = if (isLandscape) 98.dp else 118.dp
+            val sliderHeight = if (isLandscape) {
+                minOf(maxHeight * 0.64f, 240.dp).coerceAtLeast(150.dp)
+            } else {
+                minOf(maxHeight * 0.44f, 340.dp).coerceAtLeast(220.dp)
+            }
+            val cornerRadius = if (isLandscape) 32.dp else 40.dp
+            val shape = RoundedCornerShape(cornerRadius)
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (isLandscape) 12.dp else 20.dp),
+            ) {
+                Text(
+                    text = "${volumeInt}%",
+                    style = MaterialTheme.typography.headlineLarge.copy(
+                        fontSize = if (isLandscape) 30.sp else 38.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = Color.White,
+                )
+
+                Box(
+                    modifier = Modifier
+                        .size(width = sliderWidth, height = sliderHeight)
+                        .clip(shape)
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), shape),
+                ) {
+                    if (fillFraction > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight(fillFraction)
+                                .align(Alignment.BottomCenter)
+                                .background(fillColor),
+                        )
+                    }
+
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = null,
+                        tint = topIconTint,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = if (isLandscape) 14.dp else 20.dp)
+                            .size(if (isLandscape) 22.dp else 26.dp),
+                    )
+
+                    Icon(
+                        imageVector = volumeIcon,
+                        contentDescription = null,
+                        tint = bottomIconTint,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = if (isLandscape) 16.dp else 24.dp)
+                            .size(if (isLandscape) 34.dp else 42.dp),
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun IdleEmblemCard(

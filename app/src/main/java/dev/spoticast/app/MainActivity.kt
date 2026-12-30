@@ -200,6 +200,7 @@ class MainActivity : ComponentActivity() {
                                     playback = playback,
                                     onPlayPause = { ServiceStateHolder.commandClient?.togglePlayPause() },
                                     onPrevious = { ServiceStateHolder.commandClient?.skipPrevious() },
+                                    onPreviousTrack = { ServiceStateHolder.commandClient?.skipPreviousTrack() },
                                     onNext = { ServiceStateHolder.commandClient?.skipNext() },
                                     onSeek = { ServiceStateHolder.commandClient?.seek(it) },
                                     onVolumeChange = { ServiceStateHolder.commandClient?.setVolume(it) },

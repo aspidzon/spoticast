@@ -3,6 +3,11 @@ package dev.spoticast.app
 import dev.spoticast.app.runtime.LogStore
 import dev.spoticast.app.ws.PlaybackUiState
 import dev.spoticast.app.ws.SoloistProtocolParser
+import dev.spoticast.app.ws.SoloistWebSocketClient
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -79,5 +84,145 @@ class SoloistProtocolTest {
         val redacted = LogStore.redactSecrets("launching with --api-key spak_superSecret123_xyz ok")
         assertFalse(redacted.contains("superSecret123"))
         assertTrue(redacted.contains("spak_***REDACTED***"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun skipPreviousTrackSendsSecondSkipWhenSoloistRestartsCurrentTrack() = runTest {
+        val sentCommands = mutableListOf<String>()
+        val client = SoloistWebSocketClient(
+            scope = this,
+            onStateChanged = {},
+            nowEpochMsProvider = { 1_000_000L },
+            sendOverride = { sentCommands.add(it); true },
+        )
+
+        client.handleIncomingMessage(
+            """
+            {
+              "type": "playback_state",
+              "status": "playing",
+              "position": {"position_ms": 45000, "timestamp_ms": 1000000, "speed": 1.0},
+              "item": {
+                "uri": "spotify:track:current",
+                "entity_type": "track",
+                "decorations": {
+                  "identity": {"name": "Current Song"},
+                  "playback": {"duration_ms": 180000}
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+
+        client.skipPreviousTrack()
+        runCurrent()
+        assertEquals(1, sentCommands.count { it.contains("\"skip_prev\"") })
+
+        // Simulate Soloist restarting current track to 0ms instead of switching tracks
+        client.handleIncomingMessage(
+            """{"type":"position_sync","position":{"position_ms":0,"timestamp_ms":1000050,"speed":1.0}}""",
+        )
+        advanceTimeBy(150L)
+        runCurrent()
+
+        assertEquals(2, sentCommands.count { it.contains("\"skip_prev\"") })
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun skipPreviousTrackDoesNotDoubleSkipWhenTrackAlreadyChanged() = runTest {
+        val sentCommands = mutableListOf<String>()
+        val client = SoloistWebSocketClient(
+            scope = this,
+            onStateChanged = {},
+            nowEpochMsProvider = { 1_000_000L },
+            sendOverride = { sentCommands.add(it); true },
+        )
+
+        client.handleIncomingMessage(
+            """
+            {
+              "type": "playback_state",
+              "status": "playing",
+              "position": {"position_ms": 2200, "timestamp_ms": 1000000, "speed": 1.0},
+              "item": {
+                "uri": "spotify:track:current",
+                "entity_type": "track",
+                "decorations": {
+                  "identity": {"name": "Current Song"},
+                  "playback": {"duration_ms": 180000}
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+
+        client.skipPreviousTrack()
+        runCurrent()
+        assertEquals(1, sentCommands.count { it.contains("\"skip_prev\"") })
+
+        // Simulate position_sync(0) arriving immediately before track_changed
+        client.handleIncomingMessage(
+            """{"type":"position_sync","position":{"position_ms":0,"timestamp_ms":1000020,"speed":1.0}}""",
+        )
+        advanceTimeBy(40L)
+        client.handleIncomingMessage(
+            """
+            {
+              "type": "track_changed",
+              "item": {
+                "uri": "spotify:track:previous",
+                "entity_type": "track",
+                "decorations": {
+                  "identity": {"name": "Previous Song"},
+                  "playback": {"duration_ms": 200000}
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        advanceTimeBy(800L)
+        runCurrent()
+
+        assertEquals(1, sentCommands.count { it.contains("\"skip_prev\"") })
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun skipPreviousTrackFallsBackAfterTimeoutWhenPastThreeSeconds() = runTest {
+        val sentCommands = mutableListOf<String>()
+        val client = SoloistWebSocketClient(
+            scope = this,
+            onStateChanged = {},
+            nowEpochMsProvider = { 1_000_000L },
+            sendOverride = { sentCommands.add(it); true },
+        )
+
+        client.handleIncomingMessage(
+            """
+            {
+              "type": "playback_state",
+              "status": "paused",
+              "position": {"position_ms": 30000, "timestamp_ms": 1000000, "speed": 0.0},
+              "item": {
+                "uri": "spotify:track:current",
+                "entity_type": "track",
+                "decorations": {
+                  "identity": {"name": "Current Song"},
+                  "playback": {"duration_ms": 180000}
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+
+        client.skipPreviousTrack()
+        runCurrent()
+        assertEquals(1, sentCommands.count { it.contains("\"skip_prev\"") })
+
+        advanceTimeBy(700L)
+        runCurrent()
+        assertEquals(2, sentCommands.count { it.contains("\"skip_prev\"") })
     }
 }

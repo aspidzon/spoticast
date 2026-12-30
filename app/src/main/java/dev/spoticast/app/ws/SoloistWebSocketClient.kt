@@ -7,8 +7,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -34,6 +38,12 @@ object SoloistProtocolParser {
         ignoreUnknownKeys = true
         isLenient = true
         coerceInputValues = true
+    }
+
+    fun extractEventType(rawJson: String): String? {
+        val obj = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+            ?: return null
+        return obj["type"]?.jsonPrimitive?.content
     }
 
     fun applyEvent(current: PlaybackUiState, rawJson: String): PlaybackUiState {
@@ -168,10 +178,21 @@ object SoloistProtocolParser {
     }
 }
 
-class SoloistWebSocketClient(
+class SoloistWebSocketClient internal constructor(
     private val scope: CoroutineScope,
-    private val onStateChanged: (PlaybackUiState) -> Unit = {},
+    private val onStateChanged: (PlaybackUiState) -> Unit,
+    private val nowEpochMsProvider: () -> Long,
+    private val sendOverride: ((String) -> Boolean)?,
 ) {
+    constructor(
+        scope: CoroutineScope,
+        onStateChanged: (PlaybackUiState) -> Unit = {},
+    ) : this(
+        scope = scope,
+        onStateChanged = onStateChanged,
+        nowEpochMsProvider = { System.currentTimeMillis() },
+        sendOverride = null,
+    )
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS) // WebSocket stays open indefinitely
@@ -181,9 +202,13 @@ class SoloistWebSocketClient(
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
+    private val trackChangeSeq = MutableStateFlow(0L)
+    private val positionSyncSeq = MutableStateFlow(0L)
+
     @Volatile
     private var webSocket: WebSocket? = null
     private var connectJob: Job? = null
+    private var skipPrevJob: Job? = null
     @Volatile
     private var targetUrl: String? = null
 
@@ -218,10 +243,7 @@ class SoloistWebSocketClient(
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
-                updateState { prev -> SoloistProtocolParser.applyEvent(prev, text) }
-                if (text.contains("\"type\":\"track_changed\"") || text.contains("\"type\": \"track_changed\"")) {
-                    requestState()
-                }
+                handleIncomingMessage(text)
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
@@ -241,6 +263,20 @@ class SoloistWebSocketClient(
         webSocket = httpClient.newWebSocket(request, listener)
     }
 
+    internal fun handleIncomingMessage(text: String) {
+        val eventType = SoloistProtocolParser.extractEventType(text)
+        updateState { prev -> SoloistProtocolParser.applyEvent(prev, text) }
+        when (eventType) {
+            "track_changed" -> {
+                trackChangeSeq.value += 1L
+                requestState()
+            }
+            "position_sync", "playback_state" -> {
+                positionSyncSeq.value += 1L
+            }
+        }
+    }
+
     private fun updateState(transform: (PlaybackUiState) -> PlaybackUiState) {
         val next = transform(_state.value)
         _state.value = next
@@ -248,6 +284,7 @@ class SoloistWebSocketClient(
     }
 
     private fun sendRaw(jsonText: String): Boolean {
+        sendOverride?.let { return it(jsonText) }
         val ws = webSocket ?: return false
         return ws.send(jsonText)
     }
@@ -274,11 +311,59 @@ class SoloistWebSocketClient(
     }
 
     fun skipNext() {
+        skipPrevJob?.cancel()
         sendRaw(SoloistProtocolParser.buildCommand("skip_next"))
     }
 
     fun skipPrevious() {
+        skipPrevJob?.cancel()
         sendRaw(SoloistProtocolParser.buildCommand("skip_prev"))
+    }
+
+    /**
+     * Jumps directly to the previous track, bypassing Spotify's default behavior of
+     * restarting the current track when playback is past ~3 seconds.
+     */
+    fun skipPreviousTrack() {
+        skipPrevJob?.cancel()
+        val snapshot = _state.value
+        val initialUri = snapshot.trackUri
+        val initialPosMs = snapshot.currentPositionMs(nowEpochMsProvider())
+        val initialTrackSeq = trackChangeSeq.value
+        val initialPosSeq = positionSyncSeq.value
+
+        sendRaw(SoloistProtocolParser.buildCommand("skip_prev"))
+
+        if (initialUri.isBlank() || initialPosMs < 1_000L) return
+
+        skipPrevJob = scope.launch {
+            val restarted = withTimeoutOrNull(650L) {
+                combine(trackChangeSeq, positionSyncSeq, _state) { tSeq, pSeq, st ->
+                    Triple(tSeq, pSeq, st)
+                }.mapNotNull { (tSeq, pSeq, st) ->
+                    when {
+                        // Track already changed to the previous song — no second skip needed.
+                        tSeq != initialTrackSeq || (st.trackUri.isNotBlank() && st.trackUri != initialUri) -> false
+                        // Soloist reset playback position back near 0 on the same track — it restarted.
+                        pSeq != initialPosSeq &&
+                            st.positionAnchorMs < 1_000L &&
+                            st.positionAnchorMs + 1_000L < initialPosMs -> true
+                        else -> null
+                    }
+                }.first()
+            }
+
+            if (restarted == true) {
+                // Brief settle window in case position_sync(0) arrived right before track_changed.
+                delay(120L)
+            }
+
+            val stillSameTrack = trackChangeSeq.value == initialTrackSeq &&
+                _state.value.trackUri == initialUri
+            if (stillSameTrack && (restarted == true || (restarted == null && initialPosMs >= 3_000L))) {
+                sendRaw(SoloistProtocolParser.buildCommand("skip_prev"))
+            }
+        }
     }
 
     fun seek(positionMs: Long) {
@@ -319,6 +404,8 @@ class SoloistWebSocketClient(
 
     fun disconnect() {
         targetUrl = null
+        skipPrevJob?.cancel()
+        skipPrevJob = null
         connectJob?.cancel()
         connectJob = null
         webSocket?.close(1000, "Service stop")
