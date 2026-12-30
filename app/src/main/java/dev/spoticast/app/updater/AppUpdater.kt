@@ -64,20 +64,25 @@ sealed class UpdateUiState {
 }
 
 data class ParsedVersion(
-    val major: Int,
-    val minor: Int,
-    val patch: Int,
+    val segments: List<Int>,
     val preRelease: String? = null,
 ) : Comparable<ParsedVersion> {
+    val major: Int get() = segments.getOrElse(0) { 0 }
+    val minor: Int get() = segments.getOrElse(1) { 0 }
+    val patch: Int get() = segments.getOrElse(2) { 0 }
+
     override fun compareTo(other: ParsedVersion): Int {
-        if (major != other.major) return major.compareTo(other.major)
-        if (minor != other.minor) return minor.compareTo(other.minor)
-        if (patch != other.patch) return patch.compareTo(other.patch)
+        val maxSegments = maxOf(segments.size, other.segments.size)
+        for (i in 0 until maxSegments) {
+            val a = segments.getOrElse(i) { 0 }
+            val b = other.segments.getOrElse(i) { 0 }
+            if (a != b) return a.compareTo(b)
+        }
 
         val a = preRelease
         val b = other.preRelease
         if (a == b) return 0
-        // Stable release is always newer than a prerelease of the same X.Y.Z
+        // Stable release is always newer than a prerelease of the same numeric version
         if (a == null) return 1
         if (b == null) return -1
 
@@ -104,15 +109,14 @@ data class ParsedVersion(
 }
 
 object VersionComparator {
-    private val semverRegex = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?$")
+    private val versionRegex = Regex("^[vV]?(\\d+(?:\\.\\d+)+)(?:-([0-9A-Za-z.-]+))?(?:\\+[0-9A-Za-z.-]+)?$")
 
     fun parse(raw: String): ParsedVersion? {
-        val m = semverRegex.matchEntire(raw.trim()) ?: return null
+        val m = versionRegex.matchEntire(raw.trim()) ?: return null
+        val segments = m.groupValues[1].split('.').map { it.toIntOrNull() ?: return null }
         return ParsedVersion(
-            major = m.groupValues[1].toInt(),
-            minor = m.groupValues[2].toInt(),
-            patch = m.groupValues[3].toInt(),
-            preRelease = m.groupValues[4].takeIf { it.isNotBlank() },
+            segments = segments,
+            preRelease = m.groupValues[2].takeIf { it.isNotBlank() },
         )
     }
 
@@ -187,18 +191,34 @@ object AppUpdater {
                 val releases = json.decodeFromString<List<GitHubRelease>>(body)
                     .filter { !it.draft }
 
-                val latestWithApk = releases.firstOrNull { release ->
-                    VersionComparator.selectApkAsset(release.assets, abi) != null
+                val candidatesWithApk = releases.mapNotNull { release ->
+                    VersionComparator.selectApkAsset(release.assets, abi)?.let { asset -> release to asset }
                 }
 
-                if (latestWithApk == null) {
+                if (candidatesWithApk.isEmpty()) {
                     _state.value = UpdateUiState.UpToDate(currentVersion, null)
                     LogStore.info("Updater", "No hay releases publicados con APKs todavía.")
                     return@withContext
                 }
 
-                val asset = VersionComparator.selectApkAsset(latestWithApk.assets, abi)!!
-                if (VersionComparator.isNewer(latestWithApk.tagName, currentVersion)) {
+                val (latestWithApk, asset) = candidatesWithApk
+                    .maxWithOrNull(compareBy { VersionComparator.parse(it.first.tagName) })
+                    ?: candidatesWithApk.first()
+
+                val remoteParsed = VersionComparator.parse(latestWithApk.tagName)
+                val currentParsed = VersionComparator.parse(currentVersion)
+                if (remoteParsed == null || currentParsed == null) {
+                    val normalizedRemote = latestWithApk.tagName.trim().removePrefix("v").removePrefix("V")
+                    val normalizedCurrent = currentVersion.trim().removePrefix("v").removePrefix("V")
+                    if (normalizedRemote.equals(normalizedCurrent, ignoreCase = true)) {
+                        _state.value = UpdateUiState.UpToDate(currentVersion, latestWithApk.tagName)
+                        LogStore.info("Updater", "Spoticast está al día (${latestWithApk.tagName}).")
+                    } else {
+                        val msg = "No se pudo comparar la versión instalada ($currentVersion) con ${latestWithApk.tagName}."
+                        LogStore.warn("Updater", msg)
+                        _state.value = UpdateUiState.Error(msg)
+                    }
+                } else if (remoteParsed > currentParsed) {
                     _state.value = UpdateUiState.Available(
                         tag = latestWithApk.tagName,
                         notes = latestWithApk.body.trim(),

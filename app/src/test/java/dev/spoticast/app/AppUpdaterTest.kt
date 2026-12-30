@@ -25,6 +25,22 @@ class AppUpdaterTest {
     }
 
     @Test
+    fun comparesMultiSegmentHotfixVersions() {
+        assertTrue(VersionComparator.isNewer("v1.2.5", "1.2.4.2"))
+        assertTrue(VersionComparator.isNewer("v1.2.4.2", "1.2.4"))
+        assertTrue(VersionComparator.isNewer("v1.2.4.2", "1.2.4.1"))
+        assertTrue(VersionComparator.isNewer("v1.2.4.10", "1.2.4.2"))
+        assertTrue(VersionComparator.isNewer("v1.2.4.2", "1.2.4.2-alpha"))
+        assertTrue(VersionComparator.isNewer("v1.3", "1.2.4.2"))
+        assertTrue(VersionComparator.isNewer("v1.2.5+24", "1.2.4.2+23"))
+
+        assertFalse(VersionComparator.isNewer("v1.2.4.2", "1.2.4.2"))
+        assertFalse(VersionComparator.isNewer("v1.2.4", "1.2.4.2"))
+        assertFalse(VersionComparator.isNewer("v1.2.4.2", "1.2.5"))
+        assertFalse(VersionComparator.isNewer("v1.2.4.0", "1.2.4"))
+    }
+
+    @Test
     fun selectsBestApkAssetForAbi() {
         val assets = listOf(
             ReleaseAsset("Spoticast-armeabi-v7a-release.apk", "https://example/arm32.apk", 10),
