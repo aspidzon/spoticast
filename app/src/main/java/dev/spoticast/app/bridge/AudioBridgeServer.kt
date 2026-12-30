@@ -136,6 +136,52 @@ class AudioBridgeServer(context: Context) : Closeable {
     private var sharedSpec: AudioProtocol.OpenSpec? = null
     private var sharedUseFloat: Boolean = true
     private var currentGain: Float = 1.0f
+    @Volatile
+    private var animationGateHeld: Boolean = false
+    private val gateRampSeq = AtomicLong(0L)
+
+    /**
+     * Optional hook invoked when Soloist attempts to start audible playback.
+     * Returning true engages the connect-animation mute gate immediately before
+     * any audible PCM frame reaches the AudioTrack.
+     * Must NOT call back into AudioBridgeServer synchronously.
+     */
+    @Volatile
+    var onPlaybackAttempt: (() -> Boolean)? = null
+
+    fun setAnimationGate(held: Boolean) {
+        val seq = gateRampSeq.incrementAndGet()
+        animationGateHeld = held
+        if (held) {
+            synchronized(trackLock) {
+                sharedTrack?.let { t ->
+                    runCatching { t.setVolume(0f) }
+                }
+            }
+            return
+        }
+
+        // Smooth 220ms fade-in from 0 -> currentGain so music glides in cleanly right
+        // after the connect animation sound without touching Soloist's WS state.
+        executor.execute {
+            val steps = 12
+            for (i in 1..steps) {
+                if (!running.get() || animationGateHeld || gateRampSeq.get() != seq) return@execute
+                val frac = (i.toFloat() / steps.toFloat()).let { it * it }
+                synchronized(trackLock) {
+                    if (animationGateHeld || gateRampSeq.get() != seq) return@execute
+                    sharedTrack?.let { t ->
+                        runCatching { t.setVolume(currentGain * frac) }
+                    }
+                }
+                if (i < steps) {
+                    runCatching { Thread.sleep(18L) }
+                }
+            }
+        }
+    }
+
+    private fun effectiveGainLocked(): Float = if (animationGateHeld) 0f else currentGain
 
     private var audioFocusRequest: AudioFocusRequest? = null
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
@@ -285,8 +331,13 @@ class AudioBridgeServer(context: Context) : Closeable {
                     }
 
                     AudioProtocol.OP_CORK -> {
+                        val wasCorked = corked
                         corked = len > 0 && payloadBuf[0].toInt() != 0
-                        if (!corked) {
+                        if (wasCorked && !corked) {
+                            if (!animationGateHeld && onPlaybackAttempt?.invoke() == true) {
+                                gateRampSeq.incrementAndGet()
+                                animationGateHeld = true
+                            }
                             requestAudioFocus()
                             fadeFramesDone = 0
                         }
@@ -297,7 +348,7 @@ class AudioBridgeServer(context: Context) : Closeable {
                                         smoothMuteAndPauseLocked(t, flush = false)
                                     } else if (hasBufferedData) {
                                         runCatching {
-                                            t.setVolume(currentGain)
+                                            t.setVolume(effectiveGainLocked())
                                             if (t.playState != AudioTrack.PLAYSTATE_PLAYING) t.play()
                                         }
                                     }
@@ -326,7 +377,7 @@ class AudioBridgeServer(context: Context) : Closeable {
                                     currentGain = gain
                                     sharedTrack?.let { t ->
                                         if (t.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                                            t.setVolume(currentGain)
+                                            t.setVolume(effectiveGainLocked())
                                         }
                                     }
                                 }
@@ -393,7 +444,7 @@ class AudioBridgeServer(context: Context) : Closeable {
                 }
                 if (!corked && track.playState != AudioTrack.PLAYSTATE_PLAYING) {
                     runCatching {
-                        track.setVolume(currentGain)
+                        track.setVolume(effectiveGainLocked())
                         track.play()
                     }
                 }
@@ -479,7 +530,7 @@ class AudioBridgeServer(context: Context) : Closeable {
                     pendingPreroll = false
                     if (!corked) {
                         runCatching {
-                            recreated.first.setVolume(currentGain)
+                            recreated.first.setVolume(effectiveGainLocked())
                             recreated.first.play()
                         }
                     } else {

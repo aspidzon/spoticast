@@ -83,14 +83,38 @@ object ServiceStateHolder {
     private val _connectPulse = MutableStateFlow(0L)
     val connectPulse: StateFlow<Long> = _connectPulse.asStateFlow()
 
+    private val _disconnectPulse = MutableStateFlow(0L)
+    val disconnectPulse: StateFlow<Long> = _disconnectPulse.asStateFlow()
+
+    @Volatile
+    var isUiInForeground: Boolean = false
+
     @Volatile
     internal var commandClient: SoloistWebSocketClient? = null
 
-    fun triggerConnectPulse() {
+    @Volatile
+    internal var onReleaseConnectAudioGate: (() -> Unit)? = null
+
+    fun triggerConnectPulse(): Boolean {
         val now = System.currentTimeMillis()
         if (now - _connectPulse.value > 2_500L) {
             _connectPulse.value = now
+            return true
         }
+        return false
+    }
+
+    fun triggerDisconnectPulse(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - _disconnectPulse.value > 2_500L) {
+            _disconnectPulse.value = now
+            return true
+        }
+        return false
+    }
+
+    fun releaseConnectAudioGate() {
+        onReleaseConnectAudioGate?.invoke()
     }
 
     fun updateSnapshot(transform: (ServiceSnapshot) -> ServiceSnapshot) {
@@ -128,6 +152,7 @@ class SoloistService : Service() {
     private var supervisorJob: Job? = null
     private var wsWatcherJob: Job? = null
     private var resumeJob: Job? = null
+    private var connectGateTimeoutJob: Job? = null
     @Volatile
     private var lastKnownPlayback: PlaybackUiState = PlaybackUiState()
     @Volatile
@@ -137,19 +162,75 @@ class SoloistService : Service() {
     @Volatile
     private var wasActiveConnectDevice = false
     @Volatile
+    private var lastDisconnectedAtMs = 0L
+    @Volatile
+    private var connectAudioGateActive = false
+    @Volatile
     private var soloistProcess: Process? = null
     @Volatile
     private var manualStop = false
 
     private val app get() = application as SpoticastApp
 
+    /**
+     * Mutes ONLY the local Android AudioTrack output until the camera bubble
+     * animation finishes. Never sends unsolicited pause/play commands over
+     * Soloist's WebSocket so Spotify Connect handshakes (especially from
+     * Spotify Desktop) stay 100% undisturbed.
+     */
+    private fun engageConnectAnimationGate(notifyBridge: Boolean): Boolean {
+        if (!ServiceStateHolder.isUiInForeground) return false
+        if (pendingResume != null || resumeJob?.isActive == true) return false
+        if (connectAudioGateActive) return true
+
+        val triggered = ServiceStateHolder.triggerConnectPulse()
+        if (!triggered) return false
+
+        connectAudioGateActive = true
+        if (notifyBridge) {
+            audioBridge?.setAnimationGate(true)
+        }
+
+        connectGateTimeoutJob?.cancel()
+        connectGateTimeoutJob = serviceScope.launch {
+            delay(2_700L)
+            releaseConnectAnimationGate()
+        }
+        LogStore.info("Connect", "Audio local retenido hasta finalizar la animación de conexión")
+        return true
+    }
+
+    private fun releaseConnectAnimationGate() {
+        connectGateTimeoutJob?.cancel()
+        connectGateTimeoutJob = null
+        val wasHeld = connectAudioGateActive
+        connectAudioGateActive = false
+        if (wasHeld) {
+            audioBridge?.setAnimationGate(false)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        ServiceStateHolder.onReleaseConnectAudioGate = { releaseConnectAnimationGate() }
         wsClient = SoloistWebSocketClient(serviceScope) { state ->
             ServiceStateHolder.updatePlayback(state)
             if (state.wsConnected) {
                 if (!state.isActiveDevice) {
+                    if (wasActiveConnectDevice) {
+                        lastDisconnectedAtMs = System.currentTimeMillis()
+                        if (pendingResume == null &&
+                            resumeJob?.isActive != true &&
+                            ServiceStateHolder.isUiInForeground
+                        ) {
+                            LogStore.info("Connect", "Reproducción transferida a otro dispositivo")
+                            ServiceStateHolder.triggerDisconnectPulse()
+                        }
+                    }
+                    if (connectAudioGateActive) {
+                        releaseConnectAnimationGate()
+                    }
                     observedInactiveWhileConnected = true
                     wasActiveConnectDevice = false
                 } else if (!wasActiveConnectDevice) {
@@ -159,7 +240,11 @@ class SoloistService : Service() {
                         resumeJob?.isActive != true
                     ) {
                         LogStore.info("Connect", "Nueva conexión de Spotify Connect detectada")
-                        ServiceStateHolder.triggerConnectPulse()
+                        if (ServiceStateHolder.isUiInForeground) {
+                            engageConnectAnimationGate(notifyBridge = true)
+                        } else {
+                            ServiceStateHolder.triggerConnectPulse()
+                        }
                     }
                     observedInactiveWhileConnected = false
                 }
@@ -191,6 +276,9 @@ class SoloistService : Service() {
                 pendingResume = null
                 observedInactiveWhileConnected = false
                 wasActiveConnectDevice = false
+                connectAudioGateActive = false
+                connectGateTimeoutJob?.cancel()
+                connectGateTimeoutJob = null
                 lastKnownPlayback = PlaybackUiState()
                 resumeJob?.cancel()
                 wsWatcherJob?.cancel()
@@ -296,7 +384,25 @@ class SoloistService : Service() {
     }
 
     private fun startBridges() {
-        audioBridge = AudioBridgeServer(this).also { it.start() }
+        audioBridge = AudioBridgeServer(this).also { bridge ->
+            bridge.onPlaybackAttempt = {
+                val sinceDisconnectMs = System.currentTimeMillis() - lastDisconnectedAtMs
+                if (connectAudioGateActive) {
+                    true
+                } else if (observedInactiveWhileConnected &&
+                    !wasActiveConnectDevice &&
+                    sinceDisconnectMs > 1_500L &&
+                    ServiceStateHolder.isUiInForeground &&
+                    pendingResume == null &&
+                    resumeJob?.isActive != true
+                ) {
+                    engageConnectAnimationGate(notifyBridge = false)
+                } else {
+                    false
+                }
+            }
+            bridge.start()
+        }
         dnsBridge = DnsBridgeServer().also { it.start() }
     }
 
@@ -805,6 +911,10 @@ class SoloistService : Service() {
 
     override fun onDestroy() {
         manualStop = true
+        connectGateTimeoutJob?.cancel()
+        connectGateTimeoutJob = null
+        connectAudioGateActive = false
+        ServiceStateHolder.onReleaseConnectAudioGate = null
         resumeJob?.cancel()
         wsWatcherJob?.cancel()
         supervisorJob?.cancel()

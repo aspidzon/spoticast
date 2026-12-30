@@ -2,7 +2,6 @@ package dev.spoticast.app.ui.nowplaying
 
 import android.graphics.Bitmap
 import android.os.SystemClock
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -10,10 +9,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -33,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -86,14 +83,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -101,6 +104,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -114,8 +118,12 @@ import dev.spoticast.app.R
 import dev.spoticast.app.service.ServiceSnapshot
 import dev.spoticast.app.service.ServiceStatus
 import dev.spoticast.app.ui.components.AmbientBackdrop
+import dev.spoticast.app.ui.components.ConnectWaveDirection
+import dev.spoticast.app.ui.components.LocalBubbleWaveState
 import dev.spoticast.app.ui.components.SpotifyConnectGuideAnimation
+import dev.spoticast.app.ui.components.bubbleSmoothstep
 import dev.spoticast.app.ui.components.createBlurredWashBitmap
+import dev.spoticast.app.ui.components.rememberSpoticastSafePadding
 import dev.spoticast.app.ui.components.spoticastSafeArea
 import dev.spoticast.app.ui.theme.SpotifyGreen
 import dev.spoticast.app.ui.theme.SurfaceCard
@@ -180,6 +188,7 @@ fun NowPlayingScreen(
     onOpenSettings: () -> Unit,
     onUpdateExpiredBinary: () -> Unit,
     onUserInteraction: () -> Unit,
+    onActivateThisDevice: () -> Unit = {},
     onPreviewConnectWave: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -248,17 +257,25 @@ fun NowPlayingScreen(
     val ambientSecondary by animateColorAsState(targetSecondary, tween(900), label = "ambient-secondary")
     val ambientAccent by animateColorAsState(targetAccent, tween(900), label = "ambient-accent")
 
+    // Sync cover accent tints (Play/Pause button, volume bar) with the camera bubble wave
+    val bubbleState = LocalBubbleWaveState.current
+    val bubbleAccentPresence = when {
+        bubbleState.isRunning && bubbleState.direction == ConnectWaveDirection.INCOMING ->
+            bubbleSmoothstep(0.24f, 0.70f, bubbleState.progress)
+        bubbleState.isRunning && bubbleState.direction == ConnectWaveDirection.OUTGOING ->
+            1f - bubbleSmoothstep(0.18f, 0.64f, bubbleState.progress)
+        bubbleState.colorsRetracted -> 0f
+        else -> 1f
+    }
+    val bubbleSyncedAccent = lerp(Color.White, ambientAccent, bubbleAccentPresence)
+
     // Material 3 Expressive morphing play/pause shape (squircle when playing <-> pill circle when paused)
     val playCorner by animateDpAsState(
         targetValue = if (playback.isPlaying) 24.dp else 44.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "play-morph",
     )
-    val playContainerColor by animateColorAsState(
-        targetValue = if (playback.hasTrack) ambientAccent else Color.White,
-        animationSpec = tween(700),
-        label = "play-tint",
-    )
+    val playContainerColor = if (playback.hasTrack) bubbleSyncedAccent else Color.White
     val playContentColor = if (playContainerColor.luminance() > 0.45f) Color(0xFF0A0C10) else Color.White
 
     // Smooth interpolated playback position from position_sync anchor
@@ -274,7 +291,7 @@ fun NowPlayingScreen(
         }
     }
 
-    // Cover swipe + short press-and-hold volume gesture state
+    // Cover swipe, tap-to-pause visual feedback, and press-and-hold morphing volume slider state
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     val animatedDragX by animateFloatAsState(
         targetValue = dragOffsetX,
@@ -283,11 +300,31 @@ fun NowPlayingScreen(
     )
     var isVolumeGestureActive by remember { mutableStateOf(false) }
     var volumeGestureLevel by remember { mutableFloatStateOf(playback.volume.toFloat()) }
-    val coverPressScale by animateFloatAsState(
-        targetValue = if (isVolumeGestureActive) 0.95f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "cover-press-scale",
+    val volumeMorphProgress by animateFloatAsState(
+        targetValue = if (isVolumeGestureActive) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 400f),
+        label = "volume-cover-morph",
     )
+    var rootBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    var coverBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+
+    val isCoverPaused = playback.hasTrack && !playback.isPlaying
+    val coverPauseScale by animateFloatAsState(
+        targetValue = if (isCoverPaused) 0.90f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+        label = "cover-pause-scale",
+    )
+    val coverShadowElevation by animateDpAsState(
+        targetValue = if (isCoverPaused) 10.dp else 28.dp,
+        animationSpec = tween(280),
+        label = "cover-pause-shadow",
+    )
+    val coverDimAlpha by animateFloatAsState(
+        targetValue = if (isCoverPaused) 0.42f else 0f,
+        animationSpec = tween(260),
+        label = "cover-pause-dim",
+    )
+    val coverScale = if (isVolumeGestureActive) coverPauseScale * 0.96f else coverPauseScale
     val displayedVolume = if (isVolumeGestureActive) {
         volumeGestureLevel.roundToInt().coerceIn(0, 100)
     } else {
@@ -316,7 +353,13 @@ fun NowPlayingScreen(
         ?: QUALITY_OPTIONS.firstOrNull { it.mode == audioQuality }?.shortBadge
         ?: "AUTO"
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                rootBoundsInRoot = coords.boundsInRoot()
+            },
+    ) {
         // Full-bleed Rusty-grade ambient wash behind display cutouts
         AmbientBackdrop(
             coverWash = coverWash,
@@ -330,6 +373,9 @@ fun NowPlayingScreen(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    alpha = if (bubbleState.hideLiveForegroundForMesh) 0f else 1f
+                }
                 .spoticastSafeArea(defaultHorizontal = 20.dp, defaultVertical = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -357,7 +403,11 @@ fun NowPlayingScreen(
                         .combinedClickable(
                             onClick = {
                                 onUserInteraction()
-                                onPreviewConnectWave()
+                                if (!playback.isActiveDevice) {
+                                    onActivateThisDevice()
+                                } else {
+                                    onPreviewConnectWave()
+                                }
                             },
                             onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -503,13 +553,18 @@ fun NowPlayingScreen(
 
             val artworkCard: @Composable (Modifier) -> Unit = { cardModifier ->
                 val coverTarget = loadedCover.takeIf { playback.hasTrack }
+                val hideForVolumeMorph = volumeMorphProgress > 0.01f && coverBoundsInRoot != null
                 Box(
                     modifier = cardModifier
+                        .onGloballyPositioned { coords ->
+                            coverBoundsInRoot = coords.boundsInRoot()
+                        }
                         .graphicsLayer {
                             translationX = animatedDragX * 0.45f
                             rotationZ = (animatedDragX / 40f).coerceIn(-6f, 6f)
-                            scaleX = coverPressScale
-                            scaleY = coverPressScale
+                            scaleX = coverScale
+                            scaleY = coverScale
+                            alpha = if (hideForVolumeMorph) 0f else 1f
                         }
                         .pointerInput(Unit) {
                             awaitEachGesture {
@@ -540,6 +595,7 @@ fun NowPlayingScreen(
                                         if (change == null || !change.pressed) {
                                             if (change != null && !change.isConsumed) {
                                                 change.consume()
+                                                latestHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 latestUserInteraction()
                                                 latestPlayPause()
                                             }
@@ -668,15 +724,29 @@ fun NowPlayingScreen(
                         modifier = Modifier.fillMaxSize(),
                     ) { cover ->
                         if (cover != null) {
-                            Image(
-                                bitmap = cover.bitmap,
-                                contentDescription = stringResource(R.string.np_cover_cd, playback.title),
-                                contentScale = ContentScale.Crop,
+                            val coverShape = RoundedCornerShape(32.dp)
+                            Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .shadow(28.dp, RoundedCornerShape(32.dp))
-                                    .clip(RoundedCornerShape(32.dp)),
-                            )
+                                    .shadow(coverShadowElevation, coverShape)
+                                    .clip(coverShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    bitmap = cover.bitmap,
+                                    contentDescription = stringResource(R.string.np_cover_cd, playback.title),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                // Dark veil when paused so tapping the cover gives unmistakable feedback
+                                if (coverDimAlpha > 0.005f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black.copy(alpha = coverDimAlpha)),
+                                    )
+                                }
+                            }
                         } else {
                             IdleEmblemCard(
                                 deviceName = deviceName,
@@ -865,8 +935,8 @@ fun NowPlayingScreen(
                                 onVolumeChange(v.toInt())
                             },
                             colors = SliderDefaults.colors(
-                                thumbColor = ambientAccent,
-                                activeTrackColor = ambientAccent,
+                                thumbColor = bubbleSyncedAccent,
+                                activeTrackColor = bubbleSyncedAccent,
                                 inactiveTrackColor = Color.White.copy(alpha = 0.2f),
                             ),
                             modifier = Modifier.weight(1f),
@@ -1063,28 +1133,27 @@ fun NowPlayingScreen(
             }
         }
 
-        // Full-screen darkened giant volume slider overlay while holding the cover
-        AnimatedVisibility(
-            visible = isVolumeGestureActive,
-            enter = fadeIn(animationSpec = tween(140)),
-            exit = fadeOut(animationSpec = tween(180)),
-            modifier = Modifier.fillMaxSize(),
-        ) {
+        // Cover-to-volume-slider morph overlay while holding the album cover
+        if (isVolumeGestureActive || volumeMorphProgress > 0.005f) {
+            val rootRect = rootBoundsInRoot
+            val localCoverRect = if (rootRect != null && coverBoundsInRoot != null) {
+                val c = coverBoundsInRoot!!
+                Rect(
+                    left = c.left - rootRect.left,
+                    top = c.top - rootRect.top,
+                    right = c.right - rootRect.left,
+                    bottom = c.bottom - rootRect.top,
+                )
+            } else {
+                null
+            }
             VolumeGestureOverlay(
                 volumeFloat = volumeGestureLevel,
-                accentColor = ambientAccent,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .animateEnterExit(
-                        enter = scaleIn(
-                            initialScale = 0.94f,
-                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                        ),
-                        exit = scaleOut(
-                            targetScale = 0.96f,
-                            animationSpec = tween(160),
-                        ),
-                    ),
+                morphProgress = volumeMorphProgress,
+                coverBitmap = loadedCover?.bitmap,
+                coverRectPx = localCoverRect,
+                accentColor = bubbleSyncedAccent,
+                modifier = Modifier.fillMaxSize(),
             )
         }
     }
@@ -1271,24 +1340,33 @@ private data class Quint<A, B, C, D, E>(
 @Composable
 private fun VolumeGestureOverlay(
     volumeFloat: Float,
+    morphProgress: Float,
+    coverBitmap: ImageBitmap?,
+    coverRectPx: Rect?,
     accentColor: Color,
     modifier: Modifier = Modifier,
 ) {
+    val density = LocalDensity.current
+    val safePadding = rememberSpoticastSafePadding(defaultHorizontal = 24.dp, defaultVertical = 16.dp)
     val clamped = volumeFloat.coerceIn(0f, 100f)
     val volumeInt = clamped.roundToInt().coerceIn(0, 100)
-    val fillFraction = (clamped / 100f).coerceIn(0f, 1f)
+    val animatedFill by animateFloatAsState(
+        targetValue = (clamped / 100f).coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 580f),
+        label = "volume-liquid-fill",
+    )
     val fillColor = if (accentColor.luminance() < 0.28f) {
         Color.White.copy(alpha = 0.92f)
     } else {
         accentColor
     }
     val lightFill = fillColor.luminance() > 0.45f
-    val bottomIconTint = if (fillFraction > 0.16f && lightFill) {
+    val bottomIconTint = if (animatedFill > 0.16f && lightFill) {
         Color(0xFF0A0C10)
     } else {
         Color.White
     }
-    val topIconTint = if (fillFraction > 0.84f && lightFill) {
+    val topIconTint = if (animatedFill > 0.84f && lightFill) {
         Color(0xFF0A0C10).copy(alpha = 0.65f)
     } else {
         Color.White.copy(alpha = 0.38f)
@@ -1298,31 +1376,122 @@ private fun VolumeGestureOverlay(
         volumeInt <= 45 -> Icons.AutoMirrored.Rounded.VolumeDown
         else -> Icons.AutoMirrored.Rounded.VolumeUp
     }
+    val iconTier = when {
+        volumeInt == 0 -> 0
+        volumeInt <= 45 -> 1
+        else -> 2
+    }
+    val iconPopScale by animateFloatAsState(
+        targetValue = if (iconTier == 0) 0.92f else 1f,
+        animationSpec = spring(dampingRatio = 0.60f, stiffness = 480f),
+        label = "volume-icon-pop",
+    )
+    val boundaryStretchY by animateFloatAsState(
+        targetValue = when {
+            volumeInt >= 100 -> 1.032f
+            volumeInt <= 0 -> 0.972f
+            else -> 1f
+        },
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 440f),
+        label = "volume-boundary-stretch",
+    )
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.80f)),
-        contentAlignment = Alignment.Center,
+    val m = morphProgress.coerceIn(0f, 1.08f)
+    val mClamped = m.coerceIn(0f, 1f)
+    val coverFade = (1f - mClamped * 1.45f).coerceIn(0f, 1f)
+    val sliderFade = ((mClamped - 0.16f) / 0.84f).coerceIn(0f, 1f)
+    val labelFade = ((mClamped - 0.32f) / 0.68f).coerceIn(0f, 1f)
+
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize(),
     ) {
-        BoxWithConstraints(
-            modifier = modifier
-                .spoticastSafeArea(defaultHorizontal = 24.dp, defaultVertical = 16.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            val isLandscape = maxWidth > maxHeight
-            val sliderWidth = if (isLandscape) 98.dp else 118.dp
-            val sliderHeight = if (isLandscape) {
-                minOf(maxHeight * 0.64f, 240.dp).coerceAtLeast(150.dp)
-            } else {
-                minOf(maxHeight * 0.44f, 340.dp).coerceAtLeast(220.dp)
-            }
-            val cornerRadius = if (isLandscape) 32.dp else 40.dp
-            val shape = RoundedCornerShape(cornerRadius)
+        val totalW = with(density) { maxWidth.toPx() }
+        val totalH = with(density) { maxHeight.toPx() }
+        val safeLeftPx = with(density) { safePadding.left.toPx() }
+        val safeTopPx = with(density) { safePadding.top.toPx() }
+        val safeRightPx = with(density) { safePadding.right.toPx() }
+        val safeBottomPx = with(density) { safePadding.bottom.toPx() }
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (isLandscape) 12.dp else 20.dp),
+        val availW = (totalW - safeLeftPx - safeRightPx).coerceAtLeast(1f)
+        val availH = (totalH - safeTopPx - safeBottomPx).coerceAtLeast(1f)
+        val isLandscape = availW > availH
+
+        val targetW = with(density) { (if (isLandscape) 98.dp else 118.dp).toPx() }
+        val targetH = with(density) {
+            val availHDp = availH.toDp()
+            if (isLandscape) {
+                minOf(availHDp * 0.62f, 236.dp).coerceAtLeast(150.dp).toPx()
+            } else {
+                minOf(availHDp * 0.44f, 340.dp).coerceAtLeast(220.dp).toPx()
+            }
+        }
+        val labelGapPx = with(density) { (if (isLandscape) 12.dp else 18.dp).toPx() }
+        val labelEstHeightPx = with(density) { (if (isLandscape) 38.dp else 48.dp).toPx() }
+
+        // Target slider rect centered inside the safe area (leaving room for the % label above)
+        val centerX = safeLeftPx + availW * 0.5f
+        val centerY = safeTopPx + availH * 0.5f + (labelEstHeightPx + labelGapPx) * 0.35f
+        val targetLeft = centerX - targetW * 0.5f
+        val targetTop = centerY - targetH * 0.5f
+
+        val startRect = coverRectPx ?: Rect(
+            left = centerX - targetW * 0.5f,
+            top = centerY - targetH * 0.5f,
+            right = centerX + targetW * 0.5f,
+            bottom = centerY + targetH * 0.5f,
+        )
+
+        val curLeft = startRect.left + (targetLeft - startRect.left) * m
+        val curTop = startRect.top + (targetTop - startRect.top) * m
+        val curW = (startRect.width + (targetW - startRect.width) * m).coerceAtLeast(24f)
+        val curH = (startRect.height + (targetH - startRect.height) * m).coerceAtLeast(24f)
+
+        val startCornerDp = 32f
+        val targetCornerDp = if (isLandscape) 32f else 40f
+        val curCorner = (startCornerDp + (targetCornerDp - startCornerDp) * mClamped).dp
+        val shape = RoundedCornerShape(curCorner)
+
+        // Full-screen smooth dimming scrim + reactive radial halo behind the morphed slider
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.80f * mClamped)),
+        )
+        if (sliderFade > 0.01f) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val glowR = (maxOf(curW, curH) * (1.15f + 0.55f * animatedFill)).coerceAtLeast(40f)
+                val cx = curLeft + curW * 0.5f
+                val cy = curTop + curH * 0.5f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to fillColor.copy(alpha = (0.14f + 0.16f * animatedFill) * sliderFade),
+                        0.55f to fillColor.copy(alpha = (0.05f + 0.06f * animatedFill) * sliderFade),
+                        1.0f to Color.Transparent,
+                        center = Offset(cx, cy),
+                        radius = glowR,
+                    ),
+                    radius = glowR,
+                    center = Offset(cx, cy),
+                )
+            }
+        }
+
+        // Percentage readout floating cleanly above the morphed slider
+        if (labelFade > 0.01f) {
+            val labelBottomY = (curTop - labelGapPx).coerceAtLeast(safeTopPx)
+            val labelWidthDp = 160.dp
+            val labelWidthPx = with(density) { labelWidthDp.toPx() }
+            val labelTopPx = (labelBottomY - labelEstHeightPx).coerceAtLeast(safeTopPx)
+            val labelLeftPx = (curLeft + curW * 0.5f - labelWidthPx * 0.5f)
+                .coerceIn(0f, (totalW - labelWidthPx).coerceAtLeast(0f))
+            val slideUpPx = with(density) { 14.dp.toPx() } * (1f - labelFade)
+
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(labelLeftPx.roundToInt(), (labelTopPx + slideUpPx).roundToInt()) }
+                    .width(labelWidthDp)
+                    .graphicsLayer { alpha = labelFade },
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = "${volumeInt}%",
@@ -1331,45 +1500,73 @@ private fun VolumeGestureOverlay(
                         fontWeight = FontWeight.Bold,
                     ),
                     color = Color.White,
+                    textAlign = TextAlign.Center,
                 )
+            }
+        }
 
+        // The cover shape physically morphing into the giant vertical volume slider pill
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(curLeft.roundToInt(), curTop.roundToInt()) }
+                .size(
+                    width = with(density) { curW.toDp() },
+                    height = with(density) { curH.toDp() },
+                )
+                .graphicsLayer {
+                    scaleY = 1f + (boundaryStretchY - 1f) * sliderFade
+                }
+                .clip(shape)
+                .background(Color.White.copy(alpha = 0.14f * sliderFade))
+                .border(1.dp, Color.White.copy(alpha = 0.22f * sliderFade), shape),
+        ) {
+            // Cover art smoothly dissolving out as its bounds morph into the fader
+            if (coverBitmap != null && coverFade > 0.005f) {
+                Image(
+                    bitmap = coverBitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = coverFade },
+                )
+            }
+
+            // Smooth spring-animated volume fill cleanly clipped to the pill shape
+            if (animatedFill > 0.002f && sliderFade > 0.005f) {
                 Box(
                     modifier = Modifier
-                        .size(width = sliderWidth, height = sliderHeight)
-                        .clip(shape)
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), shape),
-                ) {
-                    if (fillFraction > 0f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .fillMaxHeight(fillFraction)
-                                .align(Alignment.BottomCenter)
-                                .background(fillColor),
-                        )
-                    }
+                        .fillMaxWidth()
+                        .fillMaxHeight(animatedFill.coerceIn(0f, 1f))
+                        .align(Alignment.BottomCenter)
+                        .background(fillColor.copy(alpha = sliderFade)),
+                )
+            }
 
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = null,
-                        tint = topIconTint,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = if (isLandscape) 14.dp else 20.dp)
-                            .size(if (isLandscape) 22.dp else 26.dp),
-                    )
+            if (sliderFade > 0.02f) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = null,
+                    tint = topIconTint.copy(alpha = topIconTint.alpha * sliderFade),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = if (isLandscape) 14.dp else 20.dp)
+                        .size(if (isLandscape) 22.dp else 26.dp),
+                )
 
-                    Icon(
-                        imageVector = volumeIcon,
-                        contentDescription = null,
-                        tint = bottomIconTint,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = if (isLandscape) 16.dp else 24.dp)
-                            .size(if (isLandscape) 34.dp else 42.dp),
-                    )
-                }
+                Icon(
+                    imageVector = volumeIcon,
+                    contentDescription = null,
+                    tint = bottomIconTint.copy(alpha = bottomIconTint.alpha * sliderFade),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = if (isLandscape) 16.dp else 24.dp)
+                        .size(if (isLandscape) 34.dp else 42.dp)
+                        .graphicsLayer {
+                            scaleX = iconPopScale
+                            scaleY = iconPopScale
+                        },
+                )
             }
         }
     }

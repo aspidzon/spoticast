@@ -28,11 +28,16 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -323,6 +328,11 @@ fun AmbientBackdrop(
     accentColor: Color,
     modifier: Modifier = Modifier,
 ) {
+    val bubbleState = LocalBubbleWaveState.current
+    // During the 1-frame transparent foreground mesh capture on API 26-32, skip drawing
+    // the opaque backdrop so AmbientBackdrop stays live underneath the deformed foreground.
+    if (bubbleState.isCapturingMeshForeground) return
+
     val infinite = rememberInfiniteTransition(label = "ambient-mesh")
     val phase by infinite.animateFloat(
         initialValue = 0f,
@@ -334,81 +344,136 @@ fun AmbientBackdrop(
         label = "mesh-phase",
     )
 
-    Box(modifier = modifier.fillMaxSize().background(VoidBlack)) {
-        // Layer 1: crossfaded blurred cover-art wash (scaled up to avoid edge vignetting)
-        Crossfade(
-            targetState = coverWash,
-            animationSpec = tween(durationMillis = 900),
-            label = "cover-wash",
-        ) { wash ->
-            if (wash != null) {
-                Image(
-                    bitmap = wash,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .scale(1.18f),
-                )
-            }
-        }
+    val density = LocalDensity.current
+    val minFeatherPx = with(density) { 170.dp.toPx() }
+    val showCoverColors = bubbleState.isRunning || !bubbleState.colorsRetracted
 
-        // Layer 2: drifting 3-blob radial color mesh (inspired by Rusty's AmbientMeshView)
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            if (w == 0f || h == 0f) return@Canvas
-            val diag = hypot(w, h)
-
-            fun drawBlob(
-                color: Color,
-                baseX: Float,
-                baseY: Float,
-                baseR: Float,
-                travelX: Float,
-                travelY: Float,
-                travelR: Float,
-                blobPhase: Float,
-                alpha: Float,
-            ) {
-                val a = sin((phase + blobPhase) * 2.0 * PI).toFloat()
-                val cx = (baseX + travelX * a) * w
-                val cy = (baseY + travelY * a) * h
-                val r = ((baseR + travelR * a) * diag * 0.55f).coerceAtLeast(1f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(color.copy(alpha = alpha), Color.Transparent),
-                        center = Offset(cx, cy),
-                        radius = r,
-                    ),
-                    center = Offset(cx, cy),
-                    radius = r,
-                )
-            }
-
-            val washPresent = coverWash != null
-            val meshAlpha = if (washPresent) 0.42f else 0.52f
-            drawBlob(primaryColor, 0.20f, 0.22f, 0.62f, 0.14f, 0.10f, 0.16f, 0.00f, meshAlpha)
-            drawBlob(secondaryColor, 0.82f, 0.80f, 0.58f, -0.12f, -0.09f, -0.10f, 0.55f, meshAlpha * 0.95f)
-            drawBlob(accentColor, 0.52f, 0.48f, 0.50f, -0.10f, 0.10f, 0.18f, 0.30f, meshAlpha * 0.72f)
-        }
-
-        // Layer 3: balanced dark cinema scrim
-        val topAlpha = if (coverWash != null) 0.34f else 0.18f
-        val midAlpha = if (coverWash != null) 0.56f else 0.36f
-        val botAlpha = if (coverWash != null) 0.84f else 0.76f
+    Box(modifier = modifier.fillMaxSize().clipToBounds().background(VoidBlack)) {
+        // Base calm obsidian sheen visible outside the bubble / when colors are retracted
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            VoidBlack.copy(alpha = topAlpha),
-                            VoidBlack.copy(alpha = midAlpha),
-                            VoidBlack.copy(alpha = botAlpha),
+                            Color(0xFF101318),
+                            VoidBlack,
                         ),
                     ),
                 ),
         )
+
+        if (showCoverColors) {
+            val revealModifier = if (bubbleState.isRunning) {
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        val reverse = bubbleState.direction == ConnectWaveDirection.OUTGOING
+                        val waveT = if (reverse) 1f - bubbleState.progress else bubbleState.progress
+                        val presence = bubbleSmoothstep(0.0f, 0.10f, waveT)
+                        val r = bubbleState.bubbleRadiusPx.coerceAtLeast(2f)
+                        val feather = maxOf(minFeatherPx, r * 0.42f)
+                        val innerStop = ((r - feather) / r).coerceIn(0f, 0.78f)
+                        val span = (1f - innerStop).coerceAtLeast(0.15f)
+                        val mid1 = (innerStop + span * 0.38f).coerceIn(0.01f, 0.94f)
+                        val mid2 = (innerStop + span * 0.72f).coerceIn(mid1 + 0.01f, 0.98f)
+
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                0.00f to Color.White.copy(alpha = presence),
+                                innerStop to Color.White.copy(alpha = presence),
+                                mid1 to Color.White.copy(alpha = 0.62f * presence),
+                                mid2 to Color.White.copy(alpha = 0.20f * presence),
+                                1.00f to Color.Transparent,
+                                center = Offset(bubbleState.originX, bubbleState.originY),
+                                radius = r,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
+            } else {
+                Modifier.fillMaxSize()
+            }
+
+            Box(modifier = revealModifier) {
+                // Layer 1: crossfaded blurred cover-art wash (scaled up to avoid edge vignetting)
+                Crossfade(
+                    targetState = coverWash,
+                    animationSpec = tween(durationMillis = 900),
+                    label = "cover-wash",
+                ) { wash ->
+                    if (wash != null) {
+                        Image(
+                            bitmap = wash,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .scale(1.18f),
+                        )
+                    }
+                }
+
+                // Layer 2: drifting 3-blob radial color mesh (inspired by Rusty's AmbientMeshView)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    if (w == 0f || h == 0f) return@Canvas
+                    val diag = hypot(w, h)
+
+                    fun drawBlob(
+                        color: Color,
+                        baseX: Float,
+                        baseY: Float,
+                        baseR: Float,
+                        travelX: Float,
+                        travelY: Float,
+                        travelR: Float,
+                        blobPhase: Float,
+                        alpha: Float,
+                    ) {
+                        val a = sin((phase + blobPhase) * 2.0 * PI).toFloat()
+                        val cx = (baseX + travelX * a) * w
+                        val cy = (baseY + travelY * a) * h
+                        val r = ((baseR + travelR * a) * diag * 0.55f).coerceAtLeast(1f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(color.copy(alpha = alpha), Color.Transparent),
+                                center = Offset(cx, cy),
+                                radius = r,
+                            ),
+                            center = Offset(cx, cy),
+                            radius = r,
+                        )
+                    }
+
+                    val washPresent = coverWash != null
+                    val meshAlpha = if (washPresent) 0.42f else 0.52f
+                    drawBlob(primaryColor, 0.20f, 0.22f, 0.62f, 0.14f, 0.10f, 0.16f, 0.00f, meshAlpha)
+                    drawBlob(secondaryColor, 0.82f, 0.80f, 0.58f, -0.12f, -0.09f, -0.10f, 0.55f, meshAlpha * 0.95f)
+                    drawBlob(accentColor, 0.52f, 0.48f, 0.50f, -0.10f, 0.10f, 0.18f, 0.30f, meshAlpha * 0.72f)
+                }
+
+                // Layer 3: balanced dark cinema scrim
+                val topAlpha = if (coverWash != null) 0.34f else 0.18f
+                val midAlpha = if (coverWash != null) 0.56f else 0.36f
+                val botAlpha = if (coverWash != null) 0.84f else 0.76f
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    VoidBlack.copy(alpha = topAlpha),
+                                    VoidBlack.copy(alpha = midAlpha),
+                                    VoidBlack.copy(alpha = botAlpha),
+                                ),
+                            ),
+                        ),
+                )
+            }
+        }
     }
 }

@@ -14,7 +14,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +32,8 @@ import dev.spoticast.app.service.ServiceStateHolder
 import dev.spoticast.app.service.ServiceStatus
 import dev.spoticast.app.service.SoloistService
 import dev.spoticast.app.ui.components.AirDropConnectContainer
+import dev.spoticast.app.ui.components.ConnectWaveDirection
+import dev.spoticast.app.ui.components.ConnectWaveEvent
 import dev.spoticast.app.ui.components.LocalFullscreenImmersive
 import dev.spoticast.app.ui.nowplaying.NowPlayingScreen
 import dev.spoticast.app.ui.onboarding.OnboardingScreen
@@ -71,6 +72,7 @@ class MainActivity : ComponentActivity() {
                 val serviceSnapshot by ServiceStateHolder.snapshot.collectAsState()
                 val playback by ServiceStateHolder.playback.collectAsState()
                 val connectPulse by ServiceStateHolder.connectPulse.collectAsState()
+                val disconnectPulse by ServiceStateHolder.disconnectPulse.collectAsState()
 
                 val baseContext = this@MainActivity
                 val localizedContext = remember(settings.appLanguage) {
@@ -92,16 +94,35 @@ class MainActivity : ComponentActivity() {
                     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
                     var autoTriggerUpdate by remember { mutableStateOf(false) }
                     var lastHandledConnectPulse by remember { mutableLongStateOf(connectPulse) }
-                    var waveTriggerNonce by remember { mutableLongStateOf(0L) }
+                    var lastHandledDisconnectPulse by remember { mutableLongStateOf(disconnectPulse) }
+                    var waveEvent by remember { mutableStateOf(ConnectWaveEvent()) }
 
-                    // Wake screen state and launch AirDrop/NameDrop-style wave from camera punch-hole
+                    // Wake screen state and launch incoming bubble wave from camera punch-hole
                     // whenever a new Spotify Connect session starts on this receiver.
                     LaunchedEffect(connectPulse) {
                         if (connectPulse > lastHandledConnectPulse) {
                             lastHandledConnectPulse = connectPulse
                             screensaverVisible = false
                             lastInteractionMs = System.currentTimeMillis()
-                            waveTriggerNonce++
+                            waveEvent = ConnectWaveEvent(
+                                nonce = waveEvent.nonce + 1L,
+                                direction = ConnectWaveDirection.INCOMING,
+                                gatesPlayback = true,
+                            )
+                        }
+                    }
+
+                    // Launch reverse (outgoing) bubble wave into the camera punch-hole when
+                    // playback is transferred away to another Spotify Connect device.
+                    LaunchedEffect(disconnectPulse) {
+                        if (disconnectPulse > lastHandledDisconnectPulse) {
+                            lastHandledDisconnectPulse = disconnectPulse
+                            lastInteractionMs = System.currentTimeMillis()
+                            waveEvent = ConnectWaveEvent(
+                                nonce = waveEvent.nonce + 1L,
+                                direction = ConnectWaveDirection.OUTGOING,
+                                gatesPlayback = false,
+                            )
                         }
                     }
 
@@ -167,7 +188,19 @@ class MainActivity : ComponentActivity() {
                     }
 
                     AirDropConnectContainer(
-                        triggerNonce = waveTriggerNonce,
+                        waveEvent = waveEvent,
+                        isActiveSession = playback.isActiveDevice,
+                        visualRevisionKey = "${playback.trackUri}|${playback.coverUrl}",
+                        onAudioRelease = { finished ->
+                            if (finished.gatesPlayback) {
+                                ServiceStateHolder.releaseConnectAudioGate()
+                            }
+                        },
+                        onAnimationFinished = { finished ->
+                            if (finished.gatesPlayback) {
+                                ServiceStateHolder.releaseConnectAudioGate()
+                            }
+                        },
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         BackHandler(enabled = currentScreen == AppScreen.SETTINGS) {
@@ -239,8 +272,15 @@ class MainActivity : ComponentActivity() {
                                     onUserInteraction = {
                                         lastInteractionMs = System.currentTimeMillis()
                                     },
+                                    onActivateThisDevice = {
+                                        ServiceStateHolder.commandClient?.activate()
+                                    },
                                     onPreviewConnectWave = {
-                                        waveTriggerNonce++
+                                        waveEvent = ConnectWaveEvent(
+                                            nonce = waveEvent.nonce + 1L,
+                                            direction = ConnectWaveDirection.INCOMING,
+                                            gatesPlayback = false,
+                                        )
                                     },
                                 )
 
@@ -279,6 +319,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        ServiceStateHolder.isUiInForeground = true
+    }
+
+    override fun onPause() {
+        ServiceStateHolder.isUiInForeground = false
+        // Never leave audio gated if the user turns off the screen or leaves the app
+        ServiceStateHolder.releaseConnectAudioGate()
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
