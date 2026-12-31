@@ -6,6 +6,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Process
 import dev.spoticast.app.runtime.LogStore
 import java.io.BufferedInputStream
 import java.io.Closeable
@@ -17,8 +18,13 @@ import java.net.Socket
 import java.net.SocketException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.Executors
+import java.nio.FloatBuffer
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 
@@ -41,18 +47,18 @@ object AudioProtocol {
 
     data class OpenSpec(val sampleRate: Int, val channels: Int, val paFormat: Int)
 
-    fun parseOpenPayload(payload: ByteArray): OpenSpec {
-        require(payload.size >= 6) { "OPEN payload too short: ${payload.size}" }
-        val bb = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+    fun parseOpenPayload(payload: ByteArray, length: Int = payload.size): OpenSpec {
+        require(length >= 6) { "OPEN payload too short: $length" }
+        val bb = ByteBuffer.wrap(payload, 0, length).order(ByteOrder.BIG_ENDIAN)
         val rate = bb.int.coerceIn(8000, 192000)
         val channels = (bb.get().toInt() and 0xFF).coerceIn(1, 2)
         val format = bb.get().toInt() and 0xFF
         return OpenSpec(rate, channels, format)
     }
 
-    fun parseVolumeGain(payload: ByteArray): Float {
-        require(payload.size >= 4) { "VOLUME payload too short: ${payload.size}" }
-        val raw = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN).int.toLong() and 0xFFFFFFFFL
+    fun parseVolumeGain(payload: ByteArray, length: Int = payload.size): Float {
+        require(length >= 4) { "VOLUME payload too short: $length" }
+        val raw = ByteBuffer.wrap(payload, 0, length).order(ByteOrder.BIG_ENDIAN).int.toLong() and 0xFFFFFFFFL
         return (raw.toFloat() / PA_VOLUME_NORM.toFloat()).coerceIn(0f, 1.5f).coerceAtMost(1f)
     }
 
@@ -93,16 +99,28 @@ object AudioProtocol {
         fadeFramesDone: Int,
         fadeTotalFrames: Int,
     ): Int {
+        val total = fadeTotalFrames.coerceAtLeast(0)
+        // Hot path (99.98% of playback): fade-in is already complete, avoid nested loop & division.
+        if (fadeFramesDone >= total) {
+            for (i in 0 until count) {
+                val raw = samples[i]
+                if (raw > 1f) {
+                    samples[i] = if (raw.isFinite()) 1f else 0f
+                } else if (raw < -1f) {
+                    samples[i] = if (raw.isFinite()) -1f else 0f
+                } else if (raw != raw) {
+                    samples[i] = 0f
+                }
+            }
+            return fadeFramesDone
+        }
+
         val ch = channels.coerceAtLeast(1)
         var done = fadeFramesDone
-        val total = fadeTotalFrames.coerceAtLeast(0)
+        val invTotal = 1f / total.toFloat()
         var i = 0
         while (i < count) {
-            val gain = if (total > 0 && done < total) {
-                done.toFloat() / total.toFloat()
-            } else {
-                1f
-            }
+            val gain = if (done < total) done.toFloat() * invTotal else 1f
             var c = 0
             while (c < ch && (i + c) < count) {
                 val raw = samples[i + c]
@@ -127,7 +145,18 @@ class AudioBridgeServer(context: Context) : Closeable {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val serverSocket = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
-    private val executor = Executors.newCachedThreadPool()
+    private val threadId = AtomicInteger(0)
+    private val executor = ThreadPoolExecutor(
+        0,
+        4,
+        15L,
+        TimeUnit.SECONDS,
+        SynchronousQueue(),
+        ThreadFactory { r ->
+            Thread(r, "spoticast-audio-${threadId.incrementAndGet()}").apply { isDaemon = true }
+        },
+        ThreadPoolExecutor.CallerRunsPolicy(),
+    )
     private val running = AtomicBoolean(true)
     private val sessionCounter = AtomicLong(0L)
 
@@ -136,6 +165,8 @@ class AudioBridgeServer(context: Context) : Closeable {
     private var sharedSpec: AudioProtocol.OpenSpec? = null
     private var sharedUseFloat: Boolean = true
     private var currentGain: Float = 1.0f
+    private var prerollFloatBuf = FloatArray(0)
+    private var prerollShortBuf = ShortArray(0)
     @Volatile
     private var animationGateHeld: Boolean = false
     private val gateRampSeq = AtomicLong(0L)
@@ -148,6 +179,10 @@ class AudioBridgeServer(context: Context) : Closeable {
      */
     @Volatile
     var onPlaybackAttempt: (() -> Boolean)? = null
+
+    fun onSessionDisconnected() {
+        abandonAudioFocus()
+    }
 
     fun setAnimationGate(held: Boolean) {
         val seq = gateRampSeq.incrementAndGet()
@@ -229,6 +264,7 @@ class AudioBridgeServer(context: Context) : Closeable {
         running.get() && sessionCounter.get() == sid
 
     private fun handleClient(socket: Socket, sid: Long) {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
         var sessionSpec: AudioProtocol.OpenSpec? = null
         var corked = true
         var fadeFramesDone = 0
@@ -241,6 +277,8 @@ class AudioBridgeServer(context: Context) : Closeable {
         try {
             val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 64 * 1024))
             var payloadBuf = ByteArray(64 * 1024)
+            var payloadLeFloats: FloatBuffer =
+                ByteBuffer.wrap(payloadBuf).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
 
             while (running.get() && !socket.isClosed) {
                 val op = try {
@@ -255,6 +293,8 @@ class AudioBridgeServer(context: Context) : Closeable {
                 }
                 if (payloadBuf.size < len) {
                     payloadBuf = ByteArray(len)
+                    payloadLeFloats =
+                        ByteBuffer.wrap(payloadBuf).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
                 }
                 if (len > 0) {
                     input.readFully(payloadBuf, 0, len)
@@ -266,7 +306,7 @@ class AudioBridgeServer(context: Context) : Closeable {
 
                 when (op) {
                     AudioProtocol.OP_OPEN -> {
-                        val spec = AudioProtocol.parseOpenPayload(payloadBuf.copyOfRange(0, len))
+                        val spec = AudioProtocol.parseOpenPayload(payloadBuf, len)
                         sessionSpec = spec
                         corked = true
                         fadeFramesDone = 0
@@ -309,6 +349,7 @@ class AudioBridgeServer(context: Context) : Closeable {
                             sid = sid,
                             spec = spec,
                             payloadBuf = payloadBuf,
+                            payloadLeFloats = payloadLeFloats,
                             len = len,
                             corked = corked,
                             fadeFramesDone = fadeFramesDone,
@@ -371,7 +412,7 @@ class AudioBridgeServer(context: Context) : Closeable {
 
                     AudioProtocol.OP_VOLUME -> {
                         if (len >= 4) {
-                            val gain = AudioProtocol.parseVolumeGain(payloadBuf.copyOfRange(0, 4))
+                            val gain = AudioProtocol.parseVolumeGain(payloadBuf, 4)
                             synchronized(trackLock) {
                                 if (isCurrentSession(sid)) {
                                     currentGain = gain
@@ -418,6 +459,7 @@ class AudioBridgeServer(context: Context) : Closeable {
         sid: Long,
         spec: AudioProtocol.OpenSpec,
         payloadBuf: ByteArray,
+        payloadLeFloats: FloatBuffer,
         len: Int,
         corked: Boolean,
         fadeFramesDone: Int,
@@ -439,7 +481,7 @@ class AudioBridgeServer(context: Context) : Closeable {
                 track = existing
                 useFloat = sharedUseFloat
                 if (pendingPreroll) {
-                    writePrerollSilence(track, spec, useFloat)
+                    writePrerollSilenceLocked(track, spec, useFloat)
                     pendingPreroll = false
                 }
                 if (!corked && track.playState != AudioTrack.PLAYSTATE_PLAYING) {
@@ -455,10 +497,8 @@ class AudioBridgeServer(context: Context) : Closeable {
                 spec.paFormat == AudioProtocol.PA_SAMPLE_FLOAT32LE && useFloat -> {
                     val sampleCount = len / 4
                     val floatScratch = floatScratchProvider(sampleCount)
-                    ByteBuffer.wrap(payloadBuf, 0, sampleCount * 4)
-                        .order(ByteOrder.LITTLE_ENDIAN)
-                        .asFloatBuffer()
-                        .get(floatScratch, 0, sampleCount)
+                    payloadLeFloats.clear()
+                    payloadLeFloats.get(floatScratch, 0, sampleCount)
                     nextFadeDone = AudioProtocol.sanitizeAndFadeInFloat(
                         floatScratch,
                         sampleCount,
@@ -472,10 +512,8 @@ class AudioBridgeServer(context: Context) : Closeable {
                     val sampleCount = len / 4
                     val floatScratch = floatScratchProvider(sampleCount)
                     val shortScratch = shortScratchProvider(sampleCount)
-                    ByteBuffer.wrap(payloadBuf, 0, sampleCount * 4)
-                        .order(ByteOrder.LITTLE_ENDIAN)
-                        .asFloatBuffer()
-                        .get(floatScratch, 0, sampleCount)
+                    payloadLeFloats.clear()
+                    payloadLeFloats.get(floatScratch, 0, sampleCount)
                     nextFadeDone = AudioProtocol.sanitizeAndFadeInFloat(
                         floatScratch,
                         sampleCount,
@@ -526,7 +564,7 @@ class AudioBridgeServer(context: Context) : Closeable {
                     sharedTrack = recreated.first
                     sharedUseFloat = recreated.second
                     sharedSpec = spec
-                    writePrerollSilence(recreated.first, spec, recreated.second)
+                    writePrerollSilenceLocked(recreated.first, spec, recreated.second)
                     pendingPreroll = false
                     if (!corked) {
                         runCatching {
@@ -645,7 +683,7 @@ class AudioBridgeServer(context: Context) : Closeable {
         }
     }
 
-    private fun writePrerollSilence(
+    private fun writePrerollSilenceLocked(
         track: AudioTrack,
         spec: AudioProtocol.OpenSpec,
         useFloat: Boolean,
@@ -654,9 +692,11 @@ class AudioBridgeServer(context: Context) : Closeable {
             val frames = (spec.sampleRate * PREROLL_SILENCE_MS) / 1000
             val samples = (frames * spec.channels).coerceAtLeast(2)
             if (useFloat) {
-                track.write(FloatArray(samples), 0, samples, AudioTrack.WRITE_NON_BLOCKING)
+                if (prerollFloatBuf.size < samples) prerollFloatBuf = FloatArray(samples)
+                track.write(prerollFloatBuf, 0, samples, AudioTrack.WRITE_NON_BLOCKING)
             } else {
-                track.write(ShortArray(samples), 0, samples, AudioTrack.WRITE_NON_BLOCKING)
+                if (prerollShortBuf.size < samples) prerollShortBuf = ShortArray(samples)
+                track.write(prerollShortBuf, 0, samples, AudioTrack.WRITE_NON_BLOCKING)
             }
         }
     }

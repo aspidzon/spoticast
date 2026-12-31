@@ -1,6 +1,5 @@
 package dev.spoticast.app.ui.onboarding
 
-import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -222,10 +221,6 @@ fun OnboardingScreen(
             }
         }
     }
-
-    val notifPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted -> notifGranted = granted }
 
     Box(
         modifier = Modifier

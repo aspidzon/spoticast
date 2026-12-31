@@ -17,7 +17,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +27,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import dev.spoticast.app.service.ServiceStateHolder
 import dev.spoticast.app.service.ServiceStatus
 import dev.spoticast.app.service.SoloistService
@@ -42,6 +45,7 @@ import dev.spoticast.app.ui.settings.SettingsScreen
 import dev.spoticast.app.ui.theme.SpoticastTheme
 import kotlinx.coroutines.delay
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 private enum class AppScreen {
     ONBOARDING,
@@ -68,11 +72,14 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             SpoticastTheme {
-                val settings by app.preferences.settings.collectAsState()
-                val serviceSnapshot by ServiceStateHolder.snapshot.collectAsState()
-                val playback by ServiceStateHolder.playback.collectAsState()
-                val connectPulse by ServiceStateHolder.connectPulse.collectAsState()
-                val disconnectPulse by ServiceStateHolder.disconnectPulse.collectAsState()
+                // Lifecycle-aware collection pauses ALL UI state updates, cover downloads,
+                // and Palette work whenever the screen is off or the Activity is backgrounded.
+                val settings by app.preferences.settings.collectAsStateWithLifecycle()
+                val serviceSnapshot by ServiceStateHolder.snapshot.collectAsStateWithLifecycle()
+                val playback by ServiceStateHolder.playback.collectAsStateWithLifecycle()
+                val connectPulse by ServiceStateHolder.connectPulse.collectAsStateWithLifecycle()
+                val disconnectPulse by ServiceStateHolder.disconnectPulse.collectAsStateWithLifecycle()
+                val lifecycleOwner = LocalLifecycleOwner.current
 
                 val baseContext = this@MainActivity
                 val localizedContext = remember(settings.appLanguage) {
@@ -83,50 +90,48 @@ class MainActivity : ComponentActivity() {
                     LocalContext provides localizedContext,
                     LocalFullscreenImmersive provides settings.fullscreenImmersive,
                 ) {
-                    val needsOnboarding = !settings.onboardingCompleted ||
-                        !settings.hasApiKey ||
-                        !app.runtimeManager.isSoloistInstalled()
-
                     var currentScreen by remember {
+                        val needsOnboarding = !settings.onboardingCompleted ||
+                            !settings.hasApiKey ||
+                            !app.runtimeManager.isSoloistInstalled()
                         mutableStateOf(if (needsOnboarding) AppScreen.ONBOARDING else AppScreen.NOW_PLAYING)
                     }
                     var screensaverVisible by remember { mutableStateOf(false) }
-                    var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+                    // Plain AtomicLong avoids recomposing MainActivity on every tap or slider drag.
+                    val lastInteractionMs = remember { AtomicLong(System.currentTimeMillis()) }
                     var autoTriggerUpdate by remember { mutableStateOf(false) }
                     var lastHandledConnectPulse by remember { mutableLongStateOf(connectPulse) }
                     var lastHandledDisconnectPulse by remember { mutableLongStateOf(disconnectPulse) }
                     var waveEvent by remember { mutableStateOf(ConnectWaveEvent()) }
 
-                    // Wake screen state and launch incoming bubble wave from camera punch-hole
-                    // whenever a new Spotify Connect session starts on this receiver.
+                    // Launch incoming visual bubble wave when SoloistService detects a new connect
+                    // while UI is in foreground (SoloistService already handles the SFX & audio gate).
                     LaunchedEffect(connectPulse) {
                         if (connectPulse > lastHandledConnectPulse) {
                             lastHandledConnectPulse = connectPulse
                             screensaverVisible = false
-                            lastInteractionMs = System.currentTimeMillis()
+                            lastInteractionMs.set(System.currentTimeMillis())
                             waveEvent = ConnectWaveEvent(
                                 nonce = waveEvent.nonce + 1L,
                                 direction = ConnectWaveDirection.INCOMING,
-                                gatesPlayback = true,
+                                playFeedbackLocally = false,
                             )
                         }
                     }
 
-                    // Launch reverse (outgoing) bubble wave into the camera punch-hole when
-                    // playback is transferred away to another Spotify Connect device.
+                    // Launch reverse visual bubble wave when transferred away while UI is visible.
                     LaunchedEffect(disconnectPulse) {
                         if (disconnectPulse > lastHandledDisconnectPulse) {
                             lastHandledDisconnectPulse = disconnectPulse
-                            lastInteractionMs = System.currentTimeMillis()
+                            lastInteractionMs.set(System.currentTimeMillis())
                             waveEvent = ConnectWaveEvent(
                                 nonce = waveEvent.nonce + 1L,
                                 direction = ConnectWaveDirection.OUTGOING,
-                                gatesPlayback = false,
+                                playFeedbackLocally = false,
                             )
                         }
                     }
 
-                    // Reactively apply KEEP_SCREEN_ON flag
                     LaunchedEffect(settings.keepScreenOn) {
                         if (settings.keepScreenOn) {
                             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -135,15 +140,13 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // Reactively apply immersive fullscreen mode
                     LaunchedEffect(settings.fullscreenImmersive) {
                         applyImmersiveMode(settings.fullscreenImmersive)
                     }
 
-                    // Auto-start foreground service once onboarding is done
                     LaunchedEffect(currentScreen) {
                         if (currentScreen == AppScreen.NOW_PLAYING) {
-                            lastInteractionMs = System.currentTimeMillis()
+                            lastInteractionMs.set(System.currentTimeMillis())
                             if (settings.onboardingCompleted &&
                                 settings.hasApiKey &&
                                 app.runtimeManager.isSoloistInstalled() &&
@@ -154,35 +157,40 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // Dismiss screensaver automatically when music starts playing
                     LaunchedEffect(playback.isPlaying) {
                         if (playback.isPlaying) {
                             screensaverVisible = false
-                            lastInteractionMs = System.currentTimeMillis()
+                            lastInteractionMs.set(System.currentTimeMillis())
                         }
                     }
 
-                    // Idle timeout watcher for minimalist Clock / OLED screensaver
+                    // Idle timeout watcher gated on STARTED so it never wakes the CPU when screen is off.
                     LaunchedEffect(
                         currentScreen,
                         settings.screensaverEnabled,
                         settings.screensaverTimeoutSec,
                         playback.isPlaying,
-                        lastInteractionMs,
                         screensaverVisible,
+                        lifecycleOwner,
                     ) {
-                        if (currentScreen == AppScreen.NOW_PLAYING &&
-                            settings.screensaverEnabled &&
-                            settings.screensaverTimeoutSec > 0 &&
-                            !playback.isPlaying &&
-                            !screensaverVisible
+                        if (currentScreen != AppScreen.NOW_PLAYING ||
+                            !settings.screensaverEnabled ||
+                            settings.screensaverTimeoutSec <= 0 ||
+                            playback.isPlaying ||
+                            screensaverVisible
                         ) {
+                            return@LaunchedEffect
+                        }
+                        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                             val waitMs = settings.screensaverTimeoutSec * 1000L
-                            val elapsed = System.currentTimeMillis() - lastInteractionMs
-                            val remaining = (waitMs - elapsed).coerceAtLeast(0L)
-                            delay(remaining)
-                            if (!playback.isPlaying && currentScreen == AppScreen.NOW_PLAYING) {
-                                screensaverVisible = true
+                            while (!playback.isPlaying && !screensaverVisible && currentScreen == AppScreen.NOW_PLAYING) {
+                                val elapsed = System.currentTimeMillis() - lastInteractionMs.get()
+                                val remaining = waitMs - elapsed
+                                if (remaining <= 0L) {
+                                    screensaverVisible = true
+                                    break
+                                }
+                                delay(remaining)
                             }
                         }
                     }
@@ -191,25 +199,15 @@ class MainActivity : ComponentActivity() {
                         waveEvent = waveEvent,
                         isActiveSession = playback.isActiveDevice,
                         visualRevisionKey = "${playback.trackUri}|${playback.coverUrl}",
-                        onAudioRelease = { finished ->
-                            if (finished.gatesPlayback) {
-                                ServiceStateHolder.releaseConnectAudioGate()
-                            }
-                        },
-                        onAnimationFinished = { finished ->
-                            if (finished.gatesPlayback) {
-                                ServiceStateHolder.releaseConnectAudioGate()
-                            }
-                        },
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         BackHandler(enabled = currentScreen == AppScreen.SETTINGS) {
-                            lastInteractionMs = System.currentTimeMillis()
+                            lastInteractionMs.set(System.currentTimeMillis())
                             currentScreen = AppScreen.NOW_PLAYING
                         }
                         BackHandler(enabled = currentScreen == AppScreen.NOW_PLAYING && screensaverVisible) {
                             screensaverVisible = false
-                            lastInteractionMs = System.currentTimeMillis()
+                            lastInteractionMs.set(System.currentTimeMillis())
                         }
 
                         when (currentScreen) {
@@ -218,7 +216,7 @@ class MainActivity : ComponentActivity() {
                                     app = app,
                                     onCompleted = {
                                         screensaverVisible = false
-                                        lastInteractionMs = System.currentTimeMillis()
+                                        lastInteractionMs.set(System.currentTimeMillis())
                                         currentScreen = AppScreen.NOW_PLAYING
                                         SoloistService.start(this@MainActivity)
                                     },
@@ -231,6 +229,7 @@ class MainActivity : ComponentActivity() {
                                     audioQuality = settings.audioQuality,
                                     serviceSnapshot = serviceSnapshot,
                                     playback = playback,
+                                    isUiActive = !screensaverVisible,
                                     onPlayPause = { ServiceStateHolder.commandClient?.togglePlayPause() },
                                     onPrevious = { ServiceStateHolder.commandClient?.skipPrevious() },
                                     onPreviousTrack = { ServiceStateHolder.commandClient?.skipPreviousTrack() },
@@ -270,7 +269,7 @@ class MainActivity : ComponentActivity() {
                                         currentScreen = AppScreen.SETTINGS
                                     },
                                     onUserInteraction = {
-                                        lastInteractionMs = System.currentTimeMillis()
+                                        lastInteractionMs.set(System.currentTimeMillis())
                                     },
                                     onActivateThisDevice = {
                                         ServiceStateHolder.commandClient?.activate()
@@ -279,7 +278,7 @@ class MainActivity : ComponentActivity() {
                                         waveEvent = ConnectWaveEvent(
                                             nonce = waveEvent.nonce + 1L,
                                             direction = ConnectWaveDirection.INCOMING,
-                                            gatesPlayback = false,
+                                            playFeedbackLocally = true,
                                         )
                                     },
                                 )
@@ -295,7 +294,7 @@ class MainActivity : ComponentActivity() {
                                         isConnected = playback.wsConnected && playback.loggedIn,
                                         onDismiss = {
                                             screensaverVisible = false
-                                            lastInteractionMs = System.currentTimeMillis()
+                                            lastInteractionMs.set(System.currentTimeMillis())
                                         },
                                     )
                                 }
@@ -309,7 +308,7 @@ class MainActivity : ComponentActivity() {
                                     autoTriggerBinaryUpdate = autoTriggerUpdate,
                                     onConsumeAutoTrigger = { autoTriggerUpdate = false },
                                     onBack = {
-                                        lastInteractionMs = System.currentTimeMillis()
+                                        lastInteractionMs.set(System.currentTimeMillis())
                                         currentScreen = AppScreen.NOW_PLAYING
                                     },
                                 )
@@ -328,8 +327,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         ServiceStateHolder.isUiInForeground = false
-        // Never leave audio gated if the user turns off the screen or leaves the app
-        ServiceStateHolder.releaseConnectAudioGate()
         super.onPause()
     }
 

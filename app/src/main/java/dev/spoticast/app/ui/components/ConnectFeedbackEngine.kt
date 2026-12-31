@@ -48,12 +48,14 @@ object ConnectFeedbackEngine {
     private val activePlayer = AtomicReference<MediaPlayer?>(null)
     private val activeTrack = AtomicReference<AudioTrack?>(null)
 
-    suspend fun play(context: Context, reverse: Boolean) {
+    suspend fun play(context: Context, reverse: Boolean, vibrate: Boolean = true) {
         val appContext = context.applicationContext
         val durationMs = if (reverse) REVERSE_DURATION_MS else FORWARD_DURATION_MS
         val useExternalBass = hasExternalAudioOutput(appContext)
 
-        triggerVibration(appContext, reverse = reverse, durationMs = durationMs)
+        if (vibrate) {
+            triggerVibration(appContext, reverse = reverse, durationMs = durationMs)
+        }
 
         val playedRaw = withContext(Dispatchers.IO) {
             playBundledRawSound(appContext, reverse = reverse, externalOutput = useExternalBass)

@@ -111,6 +111,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
 import androidx.palette.graphics.Palette
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
@@ -174,6 +177,7 @@ fun NowPlayingScreen(
     audioQuality: String,
     serviceSnapshot: ServiceSnapshot,
     playback: PlaybackUiState,
+    isUiActive: Boolean = true,
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onPreviousTrack: () -> Unit = onPrevious,
@@ -223,7 +227,9 @@ fun NowPlayingScreen(
 
         val request = ImageRequest.Builder(context)
             .data(url)
+            .size(512)
             .allowHardware(false)
+            .allowRgb565(true)
             .build()
         val result = context.imageLoader.execute(request)
         if (result is SuccessResult) {
@@ -231,7 +237,10 @@ fun NowPlayingScreen(
             val (imgBmp, wash, p, s, a) = withContext(Dispatchers.Default) {
                 val mainImg = bmp.asImageBitmap()
                 val washBmp = createBlurredWashBitmap(bmp).asImageBitmap()
-                val palette = Palette.from(bmp).generate()
+                val palette = Palette.from(bmp)
+                    .maximumColorCount(8)
+                    .resizeBitmapArea(48 * 48)
+                    .generate()
                 val vibrant = palette.vibrantSwatch?.rgb
                 val lightVibrant = palette.lightVibrantSwatch?.rgb
                 val darkVibrant = palette.darkVibrantSwatch?.rgb
@@ -277,19 +286,6 @@ fun NowPlayingScreen(
     )
     val playContainerColor = if (playback.hasTrack) bubbleSyncedAccent else Color.White
     val playContentColor = if (playContainerColor.luminance() > 0.45f) Color(0xFF0A0C10) else Color.White
-
-    // Smooth interpolated playback position from position_sync anchor
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var isSeeking by remember { mutableStateOf(false) }
-    var seekSliderValue by remember { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(playback.status, playback.positionAnchorMs, playback.positionTimestampMs, playback.positionSpeed) {
-        while (true) {
-            nowMs = System.currentTimeMillis()
-            if (!playback.isPlaying) break
-            delay(250L)
-        }
-    }
 
     // Cover swipe, tap-to-pause visual feedback, and press-and-hold morphing volume slider state
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
@@ -339,16 +335,6 @@ fun NowPlayingScreen(
     val latestUserInteraction by rememberUpdatedState(onUserInteraction)
     val latestHaptic by rememberUpdatedState(haptic)
 
-    val effectivePosMs = playback.currentPositionMs(nowMs)
-    val durationMs = playback.durationMs.coerceAtLeast(0L)
-    val displaySlider = if (isSeeking) {
-        seekSliderValue
-    } else if (durationMs > 0L) {
-        (effectivePosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-
     val displayedQuality = playback.qualityBadge
         ?: QUALITY_OPTIONS.firstOrNull { it.mode == audioQuality }?.shortBadge
         ?: "AUTO"
@@ -366,6 +352,7 @@ fun NowPlayingScreen(
             primaryColor = ambientPrimary,
             secondaryColor = ambientSecondary,
             accentColor = ambientAccent,
+            isAnimating = playback.isPlaying && isUiActive,
         )
 
         // Safe-area foreground clears only the physical edge owning the camera cutout
@@ -764,39 +751,12 @@ fun NowPlayingScreen(
             }
 
             val seekBarSection: @Composable () -> Unit = {
-                Slider(
-                    value = displaySlider,
-                    enabled = playback.hasTrack && durationMs > 0L,
-                    onValueChange = { frac ->
-                        onUserInteraction()
-                        isSeeking = true
-                        seekSliderValue = frac
-                    },
-                    onValueChangeFinished = {
-                        if (durationMs > 0L) {
-                            onSeek((seekSliderValue * durationMs).toLong())
-                        }
-                        isSeeking = false
-                    },
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = Color.White,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.24f),
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
+                PlaybackSeekSection(
+                    playback = playback,
+                    isUiActive = isUiActive,
+                    onSeek = onSeek,
+                    onUserInteraction = onUserInteraction,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    val shownPos = if (isSeeking && durationMs > 0L) {
-                        (seekSliderValue * durationMs).toLong()
-                    } else {
-                        effectivePosMs
-                    }
-                    Text(formatDuration(shownPos), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                    Text(formatDuration(durationMs), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                }
             }
 
             val transportControlsRow: @Composable (Boolean) -> Unit = { compact ->
@@ -932,7 +892,10 @@ fun NowPlayingScreen(
                             valueRange = 0f..100f,
                             onValueChange = { v ->
                                 onUserInteraction()
-                                onVolumeChange(v.toInt())
+                                val rounded = v.roundToInt().coerceIn(0, 100)
+                                if (rounded != displayedVolume) {
+                                    onVolumeChange(rounded)
+                                }
                             },
                             colors = SliderDefaults.colors(
                                 thumbColor = bubbleSyncedAccent,
@@ -1326,6 +1289,89 @@ fun NowPlayingScreen(
                 }
             }
         }
+    }
+}
+
+/**
+ * Isolated playback seek slider & elapsed timer so per-second progress ticks ONLY
+ * recompose this tiny strip (0 recompositions on NowPlayingScreen/AmbientBackdrop/artwork)
+ * and pause completely whenever playback is paused, screensaver is visible, or screen is off.
+ */
+@Composable
+private fun PlaybackSeekSection(
+    playback: PlaybackUiState,
+    isUiActive: Boolean,
+    onSeek: (Long) -> Unit,
+    onUserInteraction: () -> Unit,
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var isSeeking by remember { mutableStateOf(false) }
+    var seekSliderValue by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(
+        playback.status,
+        playback.positionAnchorMs,
+        playback.positionTimestampMs,
+        playback.positionSpeed,
+        isUiActive,
+        lifecycleOwner,
+    ) {
+        nowMs = System.currentTimeMillis()
+        if (!playback.isPlaying || !isUiActive) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val now = System.currentTimeMillis()
+                nowMs = now
+                val pos = playback.currentPositionMs(now)
+                val waitMs = (1000L - (pos % 1000L)).coerceIn(250L, 1000L)
+                delay(waitMs)
+            }
+        }
+    }
+
+    val effectivePosMs = playback.currentPositionMs(nowMs)
+    val durationMs = playback.durationMs.coerceAtLeast(0L)
+    val displaySlider = if (isSeeking) {
+        seekSliderValue
+    } else if (durationMs > 0L) {
+        (effectivePosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    Slider(
+        value = displaySlider,
+        enabled = playback.hasTrack && durationMs > 0L,
+        onValueChange = { frac ->
+            onUserInteraction()
+            isSeeking = true
+            seekSliderValue = frac
+        },
+        onValueChangeFinished = {
+            if (durationMs > 0L) {
+                onSeek((seekSliderValue * durationMs).toLong())
+            }
+            isSeeking = false
+        },
+        colors = SliderDefaults.colors(
+            thumbColor = Color.White,
+            activeTrackColor = Color.White,
+            inactiveTrackColor = Color.White.copy(alpha = 0.24f),
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        val shownPos = if (isSeeking && durationMs > 0L) {
+            (seekSliderValue * durationMs).toLong()
+        } else {
+            effectivePosMs
+        }
+        Text(formatDuration(shownPos), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        Text(formatDuration(durationMs), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
     }
 }
 

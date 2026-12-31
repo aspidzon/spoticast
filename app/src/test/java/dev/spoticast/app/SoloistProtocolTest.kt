@@ -225,4 +225,27 @@ class SoloistProtocolTest {
         runCurrent()
         assertEquals(2, sentCommands.count { it.contains("\"skip_prev\"") })
     }
+
+    @Test
+    fun singlePassParserReturnsEventTypeAndLogStoreSkipsCopiesWithoutSubscribers() {
+        val (eventType, state) = SoloistProtocolParser.applyEventWithType(
+            PlaybackUiState(),
+            """{"type":"volume_changed","volume":83}""",
+        )
+        assertEquals("volume_changed", eventType)
+        assertEquals(83, state.volume)
+
+        LogStore.clear()
+        LogStore.info("Test", "line with \u001B[32mcolor\u001B[0m and spak_secret123")
+        // With zero active subscribers, StateFlow snapshot stays empty until syncSnapshot()
+        assertTrue(LogStore.lines.value.isEmpty())
+        val exported = LogStore.exportAsText()
+        assertTrue(exported.contains("spak_***REDACTED***"))
+        assertFalse(exported.contains("secret123"))
+        assertFalse(exported.contains("\u001B"))
+
+        LogStore.syncSnapshot()
+        assertEquals(1, LogStore.lines.value.size)
+        LogStore.clear()
+    }
 }

@@ -148,29 +148,33 @@ object AppUpdater {
     const val RELEASES_API_URL = "https://api.github.com/repos/aspidzon/spoticast/releases?per_page=10"
     private const val CACHED_APK_NAME = "spoticast-update.apk"
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
+    private val json by lazy {
+        Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+        }
     }
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private fun clientFor(baseClient: OkHttpClient?): OkHttpClient {
+        val builder = baseClient?.newBuilder() ?: OkHttpClient.Builder().followRedirects(true)
+        return builder
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .build()
+    }
 
     private val _state = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val state: StateFlow<UpdateUiState> = _state.asStateFlow()
-
-    internal fun setState(newState: UpdateUiState) {
-        _state.value = newState
-    }
 
     fun reset() {
         _state.value = UpdateUiState.Idle
     }
 
-    suspend fun checkForUpdates(currentVersion: String, abi: SoloistAbi) = withContext(Dispatchers.IO) {
+    suspend fun checkForUpdates(
+        currentVersion: String,
+        abi: SoloistAbi,
+        baseClient: OkHttpClient? = null,
+    ) = withContext(Dispatchers.IO) {
         _state.value = UpdateUiState.Checking
         LogStore.info("Updater", "Buscando actualizaciones en GitHub (actual=v$currentVersion, abi=${abi.androidAbi})...")
         try {
@@ -180,7 +184,7 @@ object AppUpdater {
                 .header("User-Agent", "Spoticast-Android/$currentVersion")
                 .build()
 
-            httpClient.newCall(req).execute().use { response ->
+            clientFor(baseClient).newCall(req).execute().use { response ->
                 if (!response.isSuccessful) {
                     val msg = "GitHub respondió HTTP ${response.code} al buscar actualizaciones."
                     LogStore.warn("Updater", msg)
@@ -258,7 +262,8 @@ object AppUpdater {
                     .header("User-Agent", "Spoticast-Android")
                     .build()
 
-                httpClient.newCall(req).execute().use { response ->
+                val baseClient = (appCtx as? SpoticastApp)?.sharedHttpClient
+                clientFor(baseClient).newCall(req).execute().use { response ->
                     if (!response.isSuccessful) {
                         throw IllegalStateException("HTTP ${response.code} al descargar ${available.assetName}")
                     }
@@ -269,19 +274,24 @@ object AppUpdater {
                         FileOutputStream(apkFile).use { output ->
                             val buf = ByteArray(64 * 1024)
                             var copied = 0L
+                            var lastReportMs = 0L
                             while (true) {
                                 val read = input.read(buf)
                                 if (read <= 0) break
                                 output.write(buf, 0, read)
                                 copied += read
-                                val frac = if (total > 0L) (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.5f
-                                val mb = copied / (1024f * 1024f)
-                                val label = if (total > 0L) {
-                                    "Descargando %.1f / %.1f MB...".format(mb, total / (1024f * 1024f))
-                                } else {
-                                    "Descargando %.1f MB...".format(mb)
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportMs >= 100L || (total > 0L && copied >= total)) {
+                                    lastReportMs = now
+                                    val frac = if (total > 0L) (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.5f
+                                    val mb = copied / (1024f * 1024f)
+                                    val label = if (total > 0L) {
+                                        "Descargando %.1f / %.1f MB...".format(mb, total / (1024f * 1024f))
+                                    } else {
+                                        "Descargando %.1f MB...".format(mb)
+                                    }
+                                    _state.value = UpdateUiState.Downloading(frac, label)
                                 }
-                                _state.value = UpdateUiState.Downloading(frac, label)
                             }
                         }
                     }

@@ -40,18 +40,15 @@ object SoloistProtocolParser {
         coerceInputValues = true
     }
 
-    fun extractEventType(rawJson: String): String? {
-        val obj = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull()
-            ?: return null
-        return obj["type"]?.jsonPrimitive?.content
-    }
+    fun applyEvent(current: PlaybackUiState, rawJson: String): PlaybackUiState =
+        applyEventWithType(current, rawJson).second
 
-    fun applyEvent(current: PlaybackUiState, rawJson: String): PlaybackUiState {
+    fun applyEventWithType(current: PlaybackUiState, rawJson: String): Pair<String?, PlaybackUiState> {
         val obj = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull()
-            ?: return current
-        val type = obj["type"]?.jsonPrimitive?.content ?: return current
+            ?: return null to current
+        val type = obj["type"]?.jsonPrimitive?.content ?: return null to current
 
-        return when (type) {
+        val next = when (type) {
             "auth_state" -> current.copy(
                 loggedIn = obj["logged_in"]?.jsonPrimitive?.booleanOrNull ?: current.loggedIn,
                 isActiveDevice = obj["is_active"]?.jsonPrimitive?.booleanOrNull ?: current.isActiveDevice,
@@ -63,7 +60,7 @@ object SoloistProtocolParser {
             "track_changed" -> {
                 val item = obj["item"]?.let {
                     runCatching { json.decodeFromJsonElement<SoloistEntity>(it) }.getOrNull()
-                } ?: return current
+                } ?: return type to current
                 val quality = obj["audio_quality"]?.let {
                     runCatching { json.decodeFromJsonElement<SoloistAudioQuality>(it) }.getOrNull()
                 }
@@ -109,7 +106,7 @@ object SoloistProtocolParser {
             "options_changed" -> {
                 val opts = obj["options"]?.let {
                     runCatching { json.decodeFromJsonElement<SoloistOptions>(it) }.getOrNull()
-                } ?: return current
+                } ?: return type to current
                 current.copy(
                     shuffle = opts.shuffle,
                     repeatMode = opts.repeat.lowercase(),
@@ -119,7 +116,7 @@ object SoloistProtocolParser {
             "position_sync" -> {
                 val pos = obj["position"]?.let {
                     runCatching { json.decodeFromJsonElement<SoloistPosition>(it) }.getOrNull()
-                } ?: return current
+                } ?: return type to current
                 current.copy(
                     positionAnchorMs = pos.positionMs,
                     positionTimestampMs = pos.timestampMs,
@@ -133,6 +130,7 @@ object SoloistProtocolParser {
 
             else -> current
         }
+        return type to next
     }
 
     private fun applyPlaybackState(current: PlaybackUiState, obj: JsonObject): PlaybackUiState {
@@ -183,21 +181,29 @@ class SoloistWebSocketClient internal constructor(
     private val onStateChanged: (PlaybackUiState) -> Unit,
     private val nowEpochMsProvider: () -> Long,
     private val sendOverride: ((String) -> Boolean)?,
+    baseHttpClient: OkHttpClient? = null,
 ) {
     constructor(
         scope: CoroutineScope,
+        baseHttpClient: OkHttpClient? = null,
         onStateChanged: (PlaybackUiState) -> Unit = {},
     ) : this(
         scope = scope,
         onStateChanged = onStateChanged,
         nowEpochMsProvider = { System.currentTimeMillis() },
         sendOverride = null,
+        baseHttpClient = baseHttpClient,
     )
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS) // WebSocket stays open indefinitely
-        .pingInterval(20, TimeUnit.SECONDS)
-        .build()
+
+    // No periodic pingInterval: socket runs over local loopback to a supervised child process,
+    // so kernel TCP FIN/RST signals closure immediately without 20s wakeups.
+    private val httpClient: OkHttpClient by lazy {
+        (baseHttpClient?.newBuilder() ?: OkHttpClient.Builder())
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -207,27 +213,31 @@ class SoloistWebSocketClient internal constructor(
 
     @Volatile
     private var webSocket: WebSocket? = null
-    private var connectJob: Job? = null
+    private var reconnectJob: Job? = null
     private var skipPrevJob: Job? = null
     @Volatile
     private var targetUrl: String? = null
+    @Volatile
+    private var reconnectDelayMs: Long = 1_500L
 
     fun connect(host: String, port: Int) {
         val url = "ws://$host:$port"
         if (targetUrl == url && webSocket != null) return
         disconnect()
         targetUrl = url
-        startReconnectLoop(url)
+        reconnectDelayMs = 1_500L
+        openSocket(url)
     }
 
-    private fun startReconnectLoop(url: String) {
-        connectJob?.cancel()
-        connectJob = scope.launch {
-            while (isActive && targetUrl == url) {
-                if (webSocket == null) {
-                    openSocket(url)
-                }
-                delay(2500L)
+    private fun scheduleReconnect(url: String) {
+        if (targetUrl != url) return
+        if (reconnectJob?.isActive == true) return
+        val waitMs = reconnectDelayMs
+        reconnectDelayMs = (reconnectDelayMs * 2L).coerceAtMost(15_000L)
+        reconnectJob = scope.launch {
+            delay(waitMs)
+            if (isActive && targetUrl == url && webSocket == null) {
+                openSocket(url)
             }
         }
     }
@@ -237,6 +247,9 @@ class SoloistWebSocketClient internal constructor(
         val listener = object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 webSocket = ws
+                reconnectDelayMs = 1_500L
+                reconnectJob?.cancel()
+                reconnectJob = null
                 LogStore.info("WS", "Conectado a $url")
                 updateState { it.copy(wsConnected = true, lastError = null) }
                 sendRaw(SoloistProtocolParser.buildCommand("get_auth_state"))
@@ -253,19 +266,22 @@ class SoloistWebSocketClient internal constructor(
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 if (webSocket === ws) webSocket = null
                 updateState { it.copy(wsConnected = false) }
+                scheduleReconnect(url)
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                 if (webSocket === ws) webSocket = null
                 updateState { it.copy(wsConnected = false) }
+                scheduleReconnect(url)
             }
         }
         webSocket = httpClient.newWebSocket(request, listener)
     }
 
     internal fun handleIncomingMessage(text: String) {
-        val eventType = SoloistProtocolParser.extractEventType(text)
-        updateState { prev -> SoloistProtocolParser.applyEvent(prev, text) }
+        val (eventType, nextState) = SoloistProtocolParser.applyEventWithType(_state.value, text)
+        _state.value = nextState
+        onStateChanged(nextState)
         when (eventType) {
             "track_changed" -> {
                 trackChangeSeq.value += 1L
@@ -406,8 +422,8 @@ class SoloistWebSocketClient internal constructor(
         targetUrl = null
         skipPrevJob?.cancel()
         skipPrevJob = null
-        connectJob?.cancel()
-        connectJob = null
+        reconnectJob?.cancel()
+        reconnectJob = null
         webSocket?.close(1000, "Service stop")
         webSocket = null
         updateState { PlaybackUiState(wsConnected = false) }

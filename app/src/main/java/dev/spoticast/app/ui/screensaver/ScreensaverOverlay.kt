@@ -33,6 +33,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.spoticast.app.R
 import dev.spoticast.app.ui.components.spoticastSafeArea
 import dev.spoticast.app.ui.theme.SpotifyGreen
@@ -42,6 +45,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val PIXEL_SHIFTS = arrayOf(
+    0 to 0,
+    10 to -8,
+    -12 to 6,
+    8 to 10,
+    -8 to -10,
+)
+
 @Composable
 fun ScreensaverOverlay(
     deviceName: String,
@@ -50,37 +61,41 @@ fun ScreensaverOverlay(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val currentLocale = context.resources.configuration.locales[0] ?: Locale.getDefault()
 
-    var timeText by remember(currentLocale) { mutableStateOf(formatTime(currentLocale)) }
-    var dateText by remember(currentLocale) { mutableStateOf(formatDate(currentLocale)) }
-    var shiftStep by remember { mutableIntStateOf(0) }
-
-    // Subtle pixel-shift offsets every 60 seconds to prevent OLED burn-in
-    val shifts = remember {
-        listOf(
-            0 to 0,
-            10 to -8,
-            -12 to 6,
-            8 to 10,
-            -8 to -10,
-        )
+    val timeFormat = remember(currentLocale) { SimpleDateFormat("HH:mm", currentLocale) }
+    val dateFormat = remember(currentLocale) {
+        val pattern = if (currentLocale.language.startsWith("es")) "EEEE, d 'de' MMMM" else "EEEE, MMMM d"
+        SimpleDateFormat(pattern, currentLocale)
     }
 
-    LaunchedEffect(currentLocale) {
-        var seconds = 0
-        while (true) {
-            timeText = formatTime(currentLocale)
-            dateText = formatDate(currentLocale)
-            if (seconds > 0 && seconds % 60 == 0) {
-                shiftStep = (shiftStep + 1) % shifts.size
+    var timeText by remember(currentLocale) { mutableStateOf(timeFormat.format(Date())) }
+    var dateText by remember(currentLocale) { mutableStateOf(dateFormat.format(Date())) }
+    var shiftStep by remember { mutableIntStateOf(0) }
+
+    // Sleep directly until the next minute boundary (1 wakeup/min instead of 60/min),
+    // and pause completely when the screen turns off (0 wakeups while stopped).
+    LaunchedEffect(currentLocale, lifecycleOwner) {
+        val reusableDate = Date()
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var firstTick = true
+            while (true) {
+                val now = System.currentTimeMillis()
+                reusableDate.time = now
+                timeText = timeFormat.format(reusableDate)
+                dateText = dateFormat.format(reusableDate)
+                if (!firstTick) {
+                    shiftStep = (shiftStep + 1) % PIXEL_SHIFTS.size
+                }
+                firstTick = false
+                val msUntilNextMinute = (60_000L - (now % 60_000L)) + 50L
+                delay(msUntilNextMinute)
             }
-            delay(1000L)
-            seconds++
         }
     }
 
-    val (dx, dy) = shifts[shiftStep]
+    val (dx, dy) = PIXEL_SHIFTS[shiftStep]
     val bgModifier = if (oledBlack) {
         Modifier.background(Color.Black)
     } else {
@@ -142,10 +157,4 @@ fun ScreensaverOverlay(
             }
         }
     }
-}
-
-private fun formatTime(locale: Locale): String = SimpleDateFormat("HH:mm", locale).format(Date())
-private fun formatDate(locale: Locale): String {
-    val pattern = if (locale.language.startsWith("es")) "EEEE, d 'de' MMMM" else "EEEE, MMMM d"
-    return SimpleDateFormat(pattern, locale).format(Date())
 }

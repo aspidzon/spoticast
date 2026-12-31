@@ -55,10 +55,24 @@ data class SoloistEntity(
     val durationMs: Long get() = decorations?.playback?.durationMs ?: 0L
     val bestCoverUrl: String?
         get() {
-            val covers = decorations?.visualIdentity?.cover.orEmpty().filter { it.url.isNotBlank() }
-            if (covers.isEmpty()) return null
-            val rank = mapOf("xlarge" to 4, "large" to 3, "default" to 2, "small" to 1)
-            return covers.maxByOrNull { rank[it.size.lowercase()] ?: 0 }?.url ?: covers.last().url
+            val covers = decorations?.visualIdentity?.cover ?: return null
+            var bestUrl: String? = null
+            var bestRank = -1
+            for (c in covers) {
+                if (c.url.isBlank()) continue
+                val rank = when (c.size.lowercase()) {
+                    "xlarge" -> 4
+                    "large" -> 3
+                    "default" -> 2
+                    "small" -> 1
+                    else -> 0
+                }
+                if (rank >= bestRank) {
+                    bestRank = rank
+                    bestUrl = c.url
+                }
+            }
+            return bestUrl
         }
 }
 

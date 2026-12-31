@@ -93,16 +93,8 @@ fun SpotifyConnectGuideAnimation(
         progress < 0.70f -> 1
         else -> 2
     }
-
-    val eqPhase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "eq-phase",
-    )
+    // Derive equalizer phase from main progress (avoids a second infinite animation loop)
+    val eqPhase = (progress * 6.25f * 2f * PI).toFloat()
 
     Surface(
         color = SurfaceCard,

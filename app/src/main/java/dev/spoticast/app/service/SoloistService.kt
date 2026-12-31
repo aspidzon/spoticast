@@ -23,6 +23,7 @@ import dev.spoticast.app.SpoticastApp
 import dev.spoticast.app.bridge.AudioBridgeServer
 import dev.spoticast.app.bridge.DnsBridgeServer
 import dev.spoticast.app.runtime.LogStore
+import dev.spoticast.app.ui.components.ConnectFeedbackEngine
 import dev.spoticast.app.ws.PlaybackUiState
 import dev.spoticast.app.ws.SoloistWebSocketClient
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +41,7 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 /**
@@ -92,9 +94,6 @@ object ServiceStateHolder {
     @Volatile
     internal var commandClient: SoloistWebSocketClient? = null
 
-    @Volatile
-    internal var onReleaseConnectAudioGate: (() -> Unit)? = null
-
     fun triggerConnectPulse(): Boolean {
         val now = System.currentTimeMillis()
         if (now - _connectPulse.value > 2_500L) {
@@ -111,10 +110,6 @@ object ServiceStateHolder {
             return true
         }
         return false
-    }
-
-    fun releaseConnectAudioGate() {
-        onReleaseConnectAudioGate?.invoke()
     }
 
     fun updateSnapshot(transform: (ServiceSnapshot) -> ServiceSnapshot) {
@@ -134,6 +129,7 @@ class SoloistService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private val powerLockSync = Any()
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -141,6 +137,28 @@ class SoloistService : Service() {
     private var audioBridge: AudioBridgeServer? = null
     private var dnsBridge: DnsBridgeServer? = null
     private lateinit var wsClient: SoloistWebSocketClient
+
+    private lateinit var notificationManager: NotificationManager
+    private lateinit var openAppPendingIntent: PendingIntent
+    private lateinit var prevActionIntent: PendingIntent
+    private lateinit var playPauseActionIntent: PendingIntent
+    private lateinit var nextActionIntent: PendingIntent
+    private lateinit var stopActionIntent: PendingIntent
+    private var cachedLocaleTag: String? = null
+    private var cachedResContext: Context? = null
+    private var lastNotificationKey: NotificationKey? = null
+
+    private data class NotificationKey(
+        val status: ServiceStatus,
+        val statusMessage: String,
+        val deviceName: String,
+        val hasTrack: Boolean,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val isPlaying: Boolean,
+        val appLanguage: String,
+    )
 
     private data class PendingResumeSnapshot(
         val trackUri: String,
@@ -153,6 +171,7 @@ class SoloistService : Service() {
     private var wsWatcherJob: Job? = null
     private var resumeJob: Job? = null
     private var connectGateTimeoutJob: Job? = null
+    private var connectFeedbackJob: Job? = null
     @Volatile
     private var lastKnownPlayback: PlaybackUiState = PlaybackUiState()
     @Volatile
@@ -164,6 +183,10 @@ class SoloistService : Service() {
     @Volatile
     private var lastDisconnectedAtMs = 0L
     @Volatile
+    private var lastConnectFeedbackMs = 0L
+    @Volatile
+    private var lastDisconnectFeedbackMs = 0L
+    @Volatile
     private var connectAudioGateActive = false
     @Volatile
     private var soloistProcess: Process? = null
@@ -173,22 +196,41 @@ class SoloistService : Service() {
     private val app get() = application as SpoticastApp
 
     /**
-     * Mutes ONLY the local Android AudioTrack output until the camera bubble
-     * animation finishes. Never sends unsolicited pause/play commands over
-     * Soloist's WebSocket so Spotify Connect handshakes (especially from
-     * Spotify Desktop) stay 100% undisturbed.
+     * Plays the incoming Spotify Connect cast sound (works with screen ON or OFF),
+     * holds the local Android AudioTrack muted until the bass enters its decay tail,
+     * and fires the UI bubble wave when the app is visible in the foreground.
      */
-    private fun engageConnectAnimationGate(notifyBridge: Boolean): Boolean {
-        if (!ServiceStateHolder.isUiInForeground) return false
+    private fun triggerConnectFeedback(notifyBridge: Boolean): Boolean {
         if (pendingResume != null || resumeJob?.isActive == true) return false
         if (connectAudioGateActive) return true
 
-        val triggered = ServiceStateHolder.triggerConnectPulse()
-        if (!triggered) return false
+        val now = System.currentTimeMillis()
+        if (now - lastConnectFeedbackMs <= 2_500L) return false
+        lastConnectFeedbackMs = now
 
         connectAudioGateActive = true
+
         if (notifyBridge) {
             audioBridge?.setAnimationGate(true)
+        }
+
+        val uiVisible = ServiceStateHolder.isUiInForeground
+        if (uiVisible) {
+            ServiceStateHolder.triggerConnectPulse()
+        }
+
+        connectFeedbackJob?.cancel()
+        connectFeedbackJob = serviceScope.launch {
+            try {
+                ConnectFeedbackEngine.play(
+                    context = this@SoloistService,
+                    reverse = false,
+                    vibrate = uiVisible,
+                )
+                delay(CONNECT_GATE_RELEASE_MS)
+            } finally {
+                releaseConnectAnimationGate()
+            }
         }
 
         connectGateTimeoutJob?.cancel()
@@ -196,8 +238,36 @@ class SoloistService : Service() {
             delay(2_700L)
             releaseConnectAnimationGate()
         }
-        LogStore.info("Connect", "Audio local retenido hasta finalizar la animación de conexión")
+        LogStore.info("Connect", "SFX de conexión reproducido (pantalla=${if (uiVisible) "ON" else "OFF"})")
         return true
+    }
+
+    /**
+     * Plays the outgoing reverse cast sound when playback is transferred away
+     * (works with screen ON or OFF) and fires the reverse UI wave if visible.
+     */
+    private fun triggerDisconnectFeedback() {
+        if (pendingResume != null || resumeJob?.isActive == true) return
+        val now = System.currentTimeMillis()
+        if (now - lastDisconnectFeedbackMs <= 2_500L) return
+        lastDisconnectFeedbackMs = now
+
+        audioBridge?.onSessionDisconnected()
+
+        val uiVisible = ServiceStateHolder.isUiInForeground
+        if (uiVisible) {
+            ServiceStateHolder.triggerDisconnectPulse()
+        }
+
+        connectFeedbackJob?.cancel()
+        connectFeedbackJob = serviceScope.launch {
+            ConnectFeedbackEngine.play(
+                context = this@SoloistService,
+                reverse = true,
+                vibrate = uiVisible,
+            )
+        }
+        LogStore.info("Connect", "SFX de desconexión reproducido (pantalla=${if (uiVisible) "ON" else "OFF"})")
     }
 
     private fun releaseConnectAnimationGate() {
@@ -213,19 +283,32 @@ class SoloistService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        ServiceStateHolder.onReleaseConnectAudioGate = { releaseConnectAnimationGate() }
-        wsClient = SoloistWebSocketClient(serviceScope) { state ->
+        notificationManager = getSystemService(NotificationManager::class.java)
+        openAppPendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        prevActionIntent = serviceActionIntent(ACTION_PREV, 1)
+        playPauseActionIntent = serviceActionIntent(ACTION_PLAY_PAUSE, 2)
+        nextActionIntent = serviceActionIntent(ACTION_NEXT, 3)
+        stopActionIntent = serviceActionIntent(ACTION_STOP, 4)
+
+        initPowerLocks()
+
+        wsClient = SoloistWebSocketClient(serviceScope, app.sharedHttpClient) { state ->
             ServiceStateHolder.updatePlayback(state)
+
             if (state.wsConnected) {
                 if (!state.isActiveDevice) {
                     if (wasActiveConnectDevice) {
                         lastDisconnectedAtMs = System.currentTimeMillis()
-                        if (pendingResume == null &&
-                            resumeJob?.isActive != true &&
-                            ServiceStateHolder.isUiInForeground
-                        ) {
+                        if (pendingResume == null && resumeJob?.isActive != true) {
                             LogStore.info("Connect", "Reproducción transferida a otro dispositivo")
-                            ServiceStateHolder.triggerDisconnectPulse()
+                            triggerDisconnectFeedback()
                         }
                     }
                     if (connectAudioGateActive) {
@@ -240,11 +323,7 @@ class SoloistService : Service() {
                         resumeJob?.isActive != true
                     ) {
                         LogStore.info("Connect", "Nueva conexión de Spotify Connect detectada")
-                        if (ServiceStateHolder.isUiInForeground) {
-                            engageConnectAnimationGate(notifyBridge = true)
-                        } else {
-                            ServiceStateHolder.triggerConnectPulse()
-                        }
+                        triggerConnectFeedback(notifyBridge = true)
                     }
                     observedInactiveWhileConnected = false
                 }
@@ -262,10 +341,9 @@ class SoloistService : Service() {
                     resumeJob = serviceScope.launch { resumeAfterRestart(snap) }
                 }
             }
-            updateNotification(state, ServiceStateHolder.snapshot.value)
+            updateNotificationIfChanged(state, ServiceStateHolder.snapshot.value)
         }
         ServiceStateHolder.commandClient = wsClient
-        acquireLocks()
         startBridges()
     }
 
@@ -279,6 +357,9 @@ class SoloistService : Service() {
                 connectAudioGateActive = false
                 connectGateTimeoutJob?.cancel()
                 connectGateTimeoutJob = null
+                connectFeedbackJob?.cancel()
+                connectFeedbackJob = null
+                ConnectFeedbackEngine.stop(this)
                 lastKnownPlayback = PlaybackUiState()
                 resumeJob?.cancel()
                 wsWatcherJob?.cancel()
@@ -290,11 +371,12 @@ class SoloistService : Service() {
                 audioBridge = null
                 dnsBridge?.close()
                 dnsBridge = null
-                releaseLocks()
+                releaseAllPowerLocks()
                 ServiceStateHolder.updateSnapshot {
                     ServiceSnapshot(ServiceStatus.STOPPED, getString(R.string.settings_btn_stop))
                 }
                 ServiceStateHolder.resetPlayback()
+                lastNotificationKey = null
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -318,8 +400,11 @@ class SoloistService : Service() {
             ACTION_RESTART -> {
                 manualStop = false
                 if (audioBridge == null || dnsBridge == null) startBridges()
-                if (wakeLock?.isHeld != true) acquireLocks()
-                startForegroundCompat(buildNotification(ServiceStateHolder.playback.value, ServiceStateHolder.snapshot.value))
+                setReceiverLocks(true)
+                val playback = ServiceStateHolder.playback.value
+                val snap = ServiceStateHolder.snapshot.value
+                lastNotificationKey = buildNotificationKey(playback, snap)
+                startForegroundCompat(buildNotification(playback, snap))
                 restartSupervisor()
                 return START_STICKY
             }
@@ -327,8 +412,11 @@ class SoloistService : Service() {
             else -> {
                 manualStop = false
                 if (audioBridge == null || dnsBridge == null) startBridges()
-                if (wakeLock?.isHeld != true) acquireLocks()
-                startForegroundCompat(buildNotification(ServiceStateHolder.playback.value, ServiceStateHolder.snapshot.value))
+                setReceiverLocks(true)
+                val playback = ServiceStateHolder.playback.value
+                val snap = ServiceStateHolder.snapshot.value
+                lastNotificationKey = buildNotificationKey(playback, snap)
+                startForegroundCompat(buildNotification(playback, snap))
                 if (supervisorJob?.isActive != true) {
                     restartSupervisor()
                 }
@@ -349,38 +437,61 @@ class SoloistService : Service() {
         }
     }
 
-    private fun acquireLocks() {
+    /**
+     * Always-reachable 24/7 receiver lock strategy:
+     *  - PARTIAL_WAKE_LOCK stays held while Soloist runs so its cloud Spotify Connect dealer
+     *    WebSocket, OAuth token refresh, and NAT keepalive never freeze in suspend-to-RAM.
+     *  - WIFI_MODE_FULL_HIGH_PERF keeps Wi-Fi associated 24/7 with screen off while allowing
+     *    normal 802.11 DTIM beacon power-save (unlike WIFI_MODE_FULL_LOW_LATENCY which disables
+     *    power-save continuously for gaming/VoIP latency).
+     *  - MulticastLock keeps LAN mDNS discovery responsive.
+     *  All three locks are released whenever Soloist is stopped, expired, or errored.
+     */
+    private fun initPowerLocks() {
         runCatching {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spoticast:soloist_wakelock").apply {
                 setReferenceCounted(false)
-                acquire()
             }
-        }.onFailure { LogStore.warn("Service", "No se pudo adquirir WakeLock: ${it.message}") }
+        }.onFailure { LogStore.warn("Service", "No se pudo preparar WakeLock: ${it.message}") }
 
         runCatching {
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
             @Suppress("DEPRECATION")
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            } else {
-                WifiManager.WIFI_MODE_FULL_HIGH_PERF
-            }
-            wifiLock = wm.createWifiLock(mode, "spoticast:soloist_wifilock").apply {
+            wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "spoticast:soloist_wifilock").apply {
                 setReferenceCounted(false)
-                acquire()
             }
             multicastLock = wm.createMulticastLock("spoticast:mdns").apply {
                 setReferenceCounted(false)
-                acquire()
             }
-        }.onFailure { LogStore.warn("Service", "No se pudo adquirir Wifi/MulticastLock: ${it.message}") }
+        }.onFailure { LogStore.warn("Service", "No se pudo preparar Wifi/MulticastLock: ${it.message}") }
     }
 
-    private fun releaseLocks() {
-        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
-        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
-        runCatching { if (multicastLock?.isHeld == true) multicastLock?.release() }
+    private fun setReceiverLocks(held: Boolean) {
+        synchronized(powerLockSync) {
+            runCatching {
+                wakeLock?.let { lock ->
+                    if (held && !lock.isHeld) lock.acquire()
+                    else if (!held && lock.isHeld) lock.release()
+                }
+            }
+            runCatching {
+                wifiLock?.let { lock ->
+                    if (held && !lock.isHeld) lock.acquire()
+                    else if (!held && lock.isHeld) lock.release()
+                }
+            }
+            runCatching {
+                multicastLock?.let { lock ->
+                    if (held && !lock.isHeld) lock.acquire()
+                    else if (!held && lock.isHeld) lock.release()
+                }
+            }
+        }
+    }
+
+    private fun releaseAllPowerLocks() {
+        setReceiverLocks(false)
     }
 
     private fun startBridges() {
@@ -392,11 +503,10 @@ class SoloistService : Service() {
                 } else if (observedInactiveWhileConnected &&
                     !wasActiveConnectDevice &&
                     sinceDisconnectMs > 1_500L &&
-                    ServiceStateHolder.isUiInForeground &&
                     pendingResume == null &&
                     resumeJob?.isActive != true
                 ) {
-                    engageConnectAnimationGate(notifyBridge = false)
+                    triggerConnectFeedback(notifyBridge = false)
                 } else {
                     false
                 }
@@ -442,16 +552,19 @@ class SoloistService : Service() {
                 if (apiKey.isNullOrBlank()) {
                     setStatus(ServiceStatus.ERROR, "Falta la API key de Spotify Soloist")
                     LogStore.error("Supervisor", "No hay API key configurada.")
+                    releaseAllPowerLocks()
                     break
                 }
                 if (!runtime.isSoloistInstalled()) {
                     setStatus(ServiceStatus.ERROR, "Binario de Soloist no instalado")
                     LogStore.error("Supervisor", "Binario de Soloist no encontrado en filesDir.")
+                    releaseAllPowerLocks()
                     break
                 }
                 if (!runtime.isRuntimePackaged()) {
                     setStatus(ServiceStatus.ERROR, "Runtime glibc no empaquetado en este APK")
                     LogStore.error("Supervisor", "Faltan librerías en nativeLibraryDir (${runtime.nativeLibDir})")
+                    releaseAllPowerLocks()
                     break
                 }
 
@@ -460,16 +573,13 @@ class SoloistService : Service() {
                 } catch (e: Exception) {
                     setStatus(ServiceStatus.ERROR, "Error preparando entorno: ${e.message}")
                     LogStore.error("Supervisor", "prepareEnvironment falló: ${e.message}")
+                    releaseAllPowerLocks()
                     break
                 }
 
-                // Clean up any orphan soloist process left behind after a previous SIGKILL
                 cleanupOrphanSoloist(env.dataDir)
-
-                // Apply desired audio quality enumeration to Soloist's prefs files before launch
                 applyAudioQualityPrefs(env.dataDir, settings.audioQuality)
 
-                // Clear stale ws discovery files before launching
                 runCatching { runtime.wsAddrFile.delete() }
                 runCatching { runtime.wsPortFile.delete() }
 
@@ -477,6 +587,7 @@ class SoloistService : Service() {
                 val dnsPort = dnsBridge?.port ?: -1
                 val deviceName = settings.deviceName
 
+                setReceiverLocks(true)
                 setStatus(
                     if (attempts == 0) ServiceStatus.STARTING else ServiceStatus.RESTARTING,
                     if (attempts == 0) "Iniciando \"$deviceName\"..." else "Reiniciando (intento $attempts)...",
@@ -500,7 +611,7 @@ class SoloistService : Service() {
                     add("--ws")
                     add("127.0.0.1:0")
                     add("--initial-volume")
-                    add(settings.lastVolume.coerceIn(0, 100).toString())
+                    add(app.preferences.getLastVolume().toString())
                     add("--volume-normalization")
                     add(settings.volumeNormalization)
                     add("--integrator-name")
@@ -512,6 +623,7 @@ class SoloistService : Service() {
 
                 val pb = ProcessBuilder(cmd)
                 pb.directory(env.dataDir)
+                pb.redirectErrorStream(true)
                 val procEnv = pb.environment()
                 procEnv["LD_PRELOAD"] = env.compatShimFile.absolutePath
                 procEnv["SPOTICAST_DIE_WITH_PARENT"] = "1"
@@ -545,23 +657,15 @@ class SoloistService : Service() {
                 soloistProcess = process
                 setStatus(ServiceStatus.RUNNING, "Activo como \"$deviceName\"", attempts = attempts)
 
-                // Stream stdout & stderr into LogStore
-                val outJob = launch {
+                // Single merged pipe drains both stdout and stderr with one blocked reader instead of two.
+                val outputJob = launch {
                     runCatching {
-                        BufferedReader(InputStreamReader(process.inputStream)).useLines { seq ->
+                        BufferedReader(InputStreamReader(process.inputStream), 4096).useLines { seq ->
                             seq.forEach { LogStore.process("I", it) }
                         }
                     }
                 }
-                val errJob = launch {
-                    runCatching {
-                        BufferedReader(InputStreamReader(process.errorStream)).useLines { seq ->
-                            seq.forEach { LogStore.process("W", it) }
-                        }
-                    }
-                }
 
-                // Watch ws.port and attach local WebSocket client
                 wsWatcherJob?.cancel()
                 wsWatcherJob = launch {
                     while (isActive && process.isAlive) {
@@ -589,8 +693,7 @@ class SoloistService : Service() {
                     break
                 } finally {
                     soloistProcess = null
-                    outJob.cancel()
-                    errJob.cancel()
+                    outputJob.cancel()
                     wsWatcherJob?.cancel()
                     wsClient.disconnect()
                 }
@@ -607,6 +710,7 @@ class SoloistService : Service() {
                         exitCode = exitCode,
                     )
                     LogStore.error("Supervisor", "Exit code 10 detectado: el binario de Spotify Soloist expiró.")
+                    releaseAllPowerLocks()
                     break
                 }
 
@@ -623,6 +727,7 @@ class SoloistService : Service() {
                         attempts = attempts,
                     )
                     LogStore.error("Supervisor", "Detenido auto-reinicio tras $MAX_FAST_CRASHES fallos rápidos consecutivos.")
+                    releaseAllPowerLocks()
                     break
                 }
 
@@ -659,7 +764,7 @@ class SoloistService : Service() {
             restartAttempts = attempts,
         )
         ServiceStateHolder.updateSnapshot { next }
-        updateNotification(ServiceStateHolder.playback.value, next)
+        updateNotificationIfChanged(ServiceStateHolder.playback.value, next)
     }
 
     private fun cleanupOrphanSoloist(dataDir: File) {
@@ -805,7 +910,7 @@ class SoloistService : Service() {
         soloistProcess = null
         runCatching { proc.destroy() }
         runCatching {
-            if (!proc.waitFor(400, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            if (!proc.waitFor(400, TimeUnit.MILLISECONDS)) {
                 proc.destroyForcibly()
             }
         }
@@ -817,24 +922,39 @@ class SoloistService : Service() {
 
     private fun localizedResContext(): Context {
         val lang = app.preferences.settings.value.appLanguage
-        if (lang == "system") return this
+        if (lang == "system") {
+            cachedLocaleTag = "system"
+            cachedResContext = null
+            return this
+        }
+        val existing = cachedResContext
+        if (existing != null && cachedLocaleTag == lang) return existing
         val locale = java.util.Locale.forLanguageTag(lang)
         val cfg = android.content.res.Configuration(resources.configuration)
         cfg.setLocale(locale)
-        return createConfigurationContext(cfg)
+        return createConfigurationContext(cfg).also {
+            cachedLocaleTag = lang
+            cachedResContext = it
+        }
+    }
+
+    private fun buildNotificationKey(playback: PlaybackUiState, snap: ServiceSnapshot): NotificationKey {
+        val settings = app.preferences.settings.value
+        return NotificationKey(
+            status = snap.status,
+            statusMessage = snap.statusMessage,
+            deviceName = settings.deviceName,
+            hasTrack = playback.hasTrack,
+            title = playback.title,
+            artist = playback.artist,
+            album = playback.album,
+            isPlaying = playback.isPlaying,
+            appLanguage = settings.appLanguage,
+        )
     }
 
     private fun buildNotification(playback: PlaybackUiState, snap: ServiceSnapshot): Notification {
         val res = localizedResContext()
-        val openIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
         val title = when {
             snap.status == ServiceStatus.EXPIRED -> res.getString(R.string.notif_expired_title)
             playback.hasTrack -> playback.title
@@ -852,7 +972,7 @@ class SoloistService : Service() {
             .setSmallIcon(R.drawable.ic_stat_spoticast)
             .setContentTitle(title)
             .setContentText(subtitle)
-            .setContentIntent(openIntent)
+            .setContentIntent(openAppPendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -861,30 +981,29 @@ class SoloistService : Service() {
             builder.addAction(
                 android.R.drawable.ic_media_previous,
                 res.getString(R.string.notif_action_prev),
-                serviceActionIntent(ACTION_PREV, 1),
+                prevActionIntent,
             )
             builder.addAction(
                 if (playback.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
                 res.getString(if (playback.isPlaying) R.string.notif_action_pause else R.string.notif_action_play),
-                serviceActionIntent(ACTION_PLAY_PAUSE, 2),
+                playPauseActionIntent,
             )
             builder.addAction(
                 android.R.drawable.ic_media_next,
                 res.getString(R.string.notif_action_next),
-                serviceActionIntent(ACTION_NEXT, 3),
+                nextActionIntent,
             )
             builder.addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
                 res.getString(R.string.notif_action_stop),
-                serviceActionIntent(ACTION_STOP, 4),
+                stopActionIntent,
             )
-            // Keep Play/Pause, Next, and Stop visible in compact view
             builder.setStyle(MediaStyle().setShowActionsInCompactView(1, 2, 3))
         } else {
             builder.addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
                 res.getString(R.string.notif_action_stop),
-                serviceActionIntent(ACTION_STOP, 4),
+                stopActionIntent,
             )
             builder.setStyle(MediaStyle().setShowActionsInCompactView(0))
         }
@@ -892,9 +1011,11 @@ class SoloistService : Service() {
         return builder.build()
     }
 
-    private fun updateNotification(playback: PlaybackUiState, snap: ServiceSnapshot) {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIFICATION_ID, buildNotification(playback, snap))
+    private fun updateNotificationIfChanged(playback: PlaybackUiState, snap: ServiceSnapshot) {
+        val key = buildNotificationKey(playback, snap)
+        if (key == lastNotificationKey) return
+        lastNotificationKey = key
+        notificationManager.notify(NOTIFICATION_ID, buildNotification(playback, snap))
     }
 
     private fun serviceActionIntent(action: String, requestCode: Int): PendingIntent {
@@ -913,8 +1034,10 @@ class SoloistService : Service() {
         manualStop = true
         connectGateTimeoutJob?.cancel()
         connectGateTimeoutJob = null
+        connectFeedbackJob?.cancel()
+        connectFeedbackJob = null
         connectAudioGateActive = false
-        ServiceStateHolder.onReleaseConnectAudioGate = null
+        ConnectFeedbackEngine.stop(this)
         resumeJob?.cancel()
         wsWatcherJob?.cancel()
         supervisorJob?.cancel()
@@ -923,7 +1046,7 @@ class SoloistService : Service() {
         stopSoloistProcess()
         audioBridge?.close()
         dnsBridge?.close()
-        releaseLocks()
+        releaseAllPowerLocks()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -933,6 +1056,8 @@ class SoloistService : Service() {
         const val NOTIFICATION_ID = 1001
         const val EXIT_CODE_EXPIRED = 10
         private const val MAX_FAST_CRASHES = 5
+        private const val CONNECT_GATE_RELEASE_MS =
+            (ConnectFeedbackEngine.FORWARD_DURATION_MS * 84L) / 100L
 
         const val ACTION_START = "dev.spoticast.app.action.START"
         const val ACTION_STOP = "dev.spoticast.app.action.STOP"

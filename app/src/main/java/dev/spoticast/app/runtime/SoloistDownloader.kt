@@ -38,17 +38,16 @@ sealed class SoloistInspectResult {
 class SoloistDownloader(
     private val context: Context,
     private val runtimeManager: RuntimeManager,
+    baseHttpClient: OkHttpClient,
 ) {
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = baseHttpClient.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
-        .followRedirects(true)
         .build()
 
-    private val headClient = OkHttpClient.Builder()
+    private val headClient = baseHttpClient.newBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(6, TimeUnit.SECONDS)
-        .followRedirects(true)
         .build()
 
     private fun computeRemoteFingerprint(response: Response): String? {
@@ -149,22 +148,27 @@ class SoloistDownloader(
                         FileOutputStream(tmpTar).use { output ->
                             val buf = ByteArray(32 * 1024)
                             var copied = 0L
+                            var lastReportMs = 0L
                             while (true) {
                                 val read = input.read(buf)
                                 if (read <= 0) break
                                 output.write(buf, 0, read)
                                 copied += read
-                                if (totalBytes > 0L) {
-                                    val frac = (copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                                    val mb = copied / (1024f * 1024f)
-                                    val totalMb = totalBytes / (1024f * 1024f)
-                                    onProgress(
-                                        frac * 0.85f,
-                                        "Descargando %.1f / %.1f MB...".format(mb, totalMb),
-                                    )
-                                } else {
-                                    val mb = copied / (1024f * 1024f)
-                                    onProgress(0.4f, "Descargando %.1f MB...".format(mb))
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportMs >= 100L || (totalBytes > 0L && copied >= totalBytes)) {
+                                    lastReportMs = now
+                                    if (totalBytes > 0L) {
+                                        val frac = (copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                        val mb = copied / (1024f * 1024f)
+                                        val totalMb = totalBytes / (1024f * 1024f)
+                                        onProgress(
+                                            frac * 0.85f,
+                                            "Descargando %.1f / %.1f MB...".format(mb, totalMb),
+                                        )
+                                    } else {
+                                        val mb = copied / (1024f * 1024f)
+                                        onProgress(0.4f, "Descargando %.1f MB...".format(mb))
+                                    }
                                 }
                             }
                         }

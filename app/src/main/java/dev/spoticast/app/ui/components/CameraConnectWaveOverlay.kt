@@ -63,7 +63,7 @@ enum class ConnectWaveDirection {
 data class ConnectWaveEvent(
     val nonce: Long = 0L,
     val direction: ConnectWaveDirection = ConnectWaveDirection.INCOMING,
-    val gatesPlayback: Boolean = false,
+    val playFeedbackLocally: Boolean = false,
 )
 
 /**
@@ -306,8 +306,8 @@ private object Api33BubbleShader {
     }
 }
 
-private const val MESH_COLS = 36
-private const val MESH_ROWS = 48
+private const val MESH_COLS = 24
+private const val MESH_ROWS = 32
 
 private fun fillBubbleMeshVerts(
     verts: FloatArray,
@@ -368,8 +368,6 @@ fun AirDropConnectContainer(
     waveEvent: ConnectWaveEvent,
     isActiveSession: Boolean = true,
     visualRevisionKey: Any? = null,
-    onAudioRelease: (ConnectWaveEvent) -> Unit = {},
-    onAnimationFinished: (ConnectWaveEvent) -> Unit = {},
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -384,6 +382,7 @@ fun AirDropConnectContainer(
     var activeEvent by remember { mutableStateOf(waveEvent) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     var colorsRetracted by remember { mutableStateOf(!isActiveSession) }
+    var lastCapturedRevisionKey by remember { mutableStateOf<Any?>(null) }
 
     val agslShader: Any? = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -399,9 +398,11 @@ fun AirDropConnectContainer(
     val captureLayer = rememberGraphicsLayer()
     var isCapturingMeshForeground by remember { mutableStateOf(false) }
     var meshSnapshot by remember { mutableStateOf<Bitmap?>(null) }
-    val meshVerts = remember { FloatArray((MESH_COLS + 1) * (MESH_ROWS + 1) * 2) }
-    val meshPaint = remember {
-        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    val meshVerts = remember(useAgsl) {
+        if (useAgsl) null else FloatArray((MESH_COLS + 1) * (MESH_ROWS + 1) * 2)
+    }
+    val meshPaint = remember(useAgsl) {
+        if (useAgsl) null else Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     }
 
     // Keep background cover colors strictly aligned with whether this device is active:
@@ -423,7 +424,6 @@ fun AirDropConnectContainer(
 
     DisposableEffect(Unit) {
         onDispose {
-            ConnectFeedbackEngine.stop(context)
             meshSnapshot?.let { runCatching { it.recycle() } }
             meshSnapshot = null
         }
@@ -447,13 +447,16 @@ fun AirDropConnectContainer(
         return captured
     }
 
-    // On API 26-32, if cover/track UI updates mid-animation, refresh the foreground mesh smoothly
-    LaunchedEffect(visualRevisionKey, isRunning) {
-        if (!useAgsl && isRunning && boxSize.width > 0 && boxSize.height > 0) {
+    // On API 26-32, refresh the foreground mesh ONLY if cover/track UI actually changed mid-animation
+    LaunchedEffect(visualRevisionKey) {
+        if (!useAgsl && isRunning && visualRevisionKey != lastCapturedRevisionKey &&
+            boxSize.width > 0 && boxSize.height > 0
+        ) {
             kotlinx.coroutines.delay(110L)
             if (!isRunning) return@LaunchedEffect
             val refreshed = captureForegroundMeshBitmap()
             if (refreshed != null) {
+                lastCapturedRevisionKey = visualRevisionKey
                 val prev = meshSnapshot
                 meshSnapshot = refreshed
                 if (prev != null && prev !== refreshed) {
@@ -480,6 +483,7 @@ fun AirDropConnectContainer(
         // On Android 8-12, capture transparent foreground UI so live AmbientBackdrop colors
         // expand/retract smoothly behind the spherically deformed foreground controls.
         if (!useAgsl && boxSize.width > 0 && boxSize.height > 0) {
+            lastCapturedRevisionKey = visualRevisionKey
             val captured = captureForegroundMeshBitmap()
             meshSnapshot?.let { prev -> if (prev !== captured) runCatching { prev.recycle() } }
             meshSnapshot = captured
@@ -488,34 +492,24 @@ fun AirDropConnectContainer(
         isRunning = true
         progress.snapTo(0f)
 
-        val feedbackJob = launch {
-            ConnectFeedbackEngine.play(context, reverse = reverse)
+        val feedbackJob = if (waveEvent.playFeedbackLocally) {
+            launch { ConnectFeedbackEngine.play(context, reverse = reverse, vibrate = true) }
+        } else {
+            null
         }
 
-        var releasedAudio = false
         try {
             progress.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(durationMillis = durationMs, easing = LinearEasing),
-            ) {
-                // Release gated audio smoothly right as the cast bass enters its warm decay tail
-                if (!releasedAudio && !reverse && value >= 0.84f) {
-                    releasedAudio = true
-                    onAudioRelease(waveEvent)
-                }
-            }
+            )
         } finally {
-            if (!releasedAudio && !reverse) {
-                releasedAudio = true
-                onAudioRelease(waveEvent)
-            }
-            feedbackJob.join()
+            feedbackJob?.join()
             isCapturingMeshForeground = false
             isRunning = false
             colorsRetracted = reverse
             meshSnapshot?.let { runCatching { it.recycle() } }
             meshSnapshot = null
-            onAnimationFinished(waveEvent)
         }
     }
 
@@ -555,18 +549,22 @@ fun AirDropConnectContainer(
     val hasLiveMeshOverlay = !useAgsl && isRunning && origin != null &&
         meshSnapshot != null && meshSnapshot?.isRecycled == false && w > 1f && h > 1f
 
-    val bubbleWaveState = BubbleWaveState(
-        isRunning = isRunning,
-        direction = activeEvent.direction,
-        progress = t,
-        originX = origin?.centerX ?: (w * 0.5f),
-        originY = origin?.centerY ?: 0f,
-        bubbleRadiusPx = liveBubbleRadiusPx,
-        maxRadiusPx = maxDist,
-        colorsRetracted = colorsRetracted,
-        isCapturingMeshForeground = isCapturingMeshForeground,
-        hideLiveForegroundForMesh = hasLiveMeshOverlay && !isCapturingMeshForeground,
-    )
+    val bubbleWaveState = if (isRunning || isCapturingMeshForeground) {
+        BubbleWaveState(
+            isRunning = isRunning,
+            direction = activeEvent.direction,
+            progress = t,
+            originX = origin?.centerX ?: (w * 0.5f),
+            originY = origin?.centerY ?: 0f,
+            bubbleRadiusPx = liveBubbleRadiusPx,
+            maxRadiusPx = maxDist,
+            colorsRetracted = colorsRetracted,
+            isCapturingMeshForeground = isCapturingMeshForeground,
+            hideLiveForegroundForMesh = hasLiveMeshOverlay && !isCapturingMeshForeground,
+        )
+    } else {
+        remember(colorsRetracted) { BubbleWaveState(colorsRetracted = colorsRetracted) }
+    }
 
     val contentModifier = when {
         useAgsl && isRunning && origin != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
@@ -613,12 +611,14 @@ fun AirDropConnectContainer(
 
             // API 26-32 real-time spherical bubble mesh deformation of the transparent foreground
             // composited right over the live color-sweeping AmbientBackdrop.
-            if (hasLiveMeshOverlay && origin != null) {
+            if (hasLiveMeshOverlay) {
                 val bmp = meshSnapshot
-                if (bmp != null) {
+                val verts = meshVerts
+                val paint = meshPaint
+                if (bmp != null && verts != null && paint != null) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         fillBubbleMeshVerts(
-                            verts = meshVerts,
+                            verts = verts,
                             w = size.width,
                             h = size.height,
                             originX = origin.centerX,
@@ -633,11 +633,11 @@ fun AirDropConnectContainer(
                                 bmp,
                                 MESH_COLS,
                                 MESH_ROWS,
-                                meshVerts,
+                                verts,
                                 0,
                                 null,
                                 0,
-                                meshPaint,
+                                paint,
                             )
                         }
                     }

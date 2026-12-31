@@ -18,8 +18,12 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
-import java.util.concurrent.Executors
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 data class LocalInterfaceAddr(
@@ -53,8 +57,10 @@ object InterfaceBridgeProtocol {
         "r_rmnet",
     )
 
+    private val SAFE_IFNAME_REGEX = Regex("[^A-Za-z0-9_.:-]")
+
     fun sanitizeIfName(raw: String?): String {
-        val cleaned = raw?.trim().orEmpty().replace(Regex("[^A-Za-z0-9_.:-]"), "")
+        val cleaned = raw?.trim().orEmpty().replace(SAFE_IFNAME_REGEX, "")
         return cleaned.ifEmpty { "wlan0" }.take(31)
     }
 
@@ -162,9 +168,24 @@ class DnsBridgeServer(
 ) : Closeable {
     private val appContext = context?.applicationContext
     private val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-    private val executor = Executors.newCachedThreadPool()
+    private val threadId = AtomicInteger(0)
+    private val executor = ThreadPoolExecutor(
+        0,
+        6,
+        30L,
+        TimeUnit.SECONDS,
+        SynchronousQueue(),
+        ThreadFactory { r ->
+            Thread(r, "spoticast-dns-${threadId.incrementAndGet()}").apply { isDaemon = true }
+        },
+        ThreadPoolExecutor.CallerRunsPolicy(),
+    )
     private val running = AtomicBoolean(true)
     private val lastLoggedIfSummary = AtomicReference<String?>(null)
+    @Volatile
+    private var cachedIfAddrsWire: String? = null
+    @Volatile
+    private var cachedIfAddrsAtMs: Long = 0L
 
     val port: Int get() = serverSocket.localPort
 
@@ -193,9 +214,25 @@ class DnsBridgeServer(
             val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
             val req = reader.readLine()?.trim().orEmpty()
             if (req == InterfaceBridgeProtocol.REQUEST_IFADDRS) {
-                val addrs = interfaceProvider?.invoke() ?: collectLocalInterfaces()
-                logInterfaceSummaryIfChanged(addrs)
-                writer.write(InterfaceBridgeProtocol.formatResponse(addrs))
+                val wire = if (interfaceProvider != null) {
+                    val addrs = interfaceProvider.invoke()
+                    logInterfaceSummaryIfChanged(addrs)
+                    InterfaceBridgeProtocol.formatResponse(addrs)
+                } else {
+                    val now = System.currentTimeMillis()
+                    val cached = cachedIfAddrsWire
+                    if (cached != null && now - cachedIfAddrsAtMs < IFADDRS_CACHE_TTL_MS) {
+                        cached
+                    } else {
+                        val addrs = collectLocalInterfaces()
+                        logInterfaceSummaryIfChanged(addrs)
+                        InterfaceBridgeProtocol.formatResponse(addrs).also {
+                            cachedIfAddrsWire = it
+                            cachedIfAddrsAtMs = now
+                        }
+                    }
+                }
+                writer.write(wire)
                 writer.flush()
                 return
             }
@@ -336,5 +373,9 @@ class DnsBridgeServer(
         running.set(false)
         runCatching { serverSocket.close() }
         executor.shutdownNow()
+    }
+
+    companion object {
+        private const val IFADDRS_CACHE_TTL_MS = 3_000L
     }
 }

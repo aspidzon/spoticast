@@ -2,15 +2,10 @@ package dev.spoticast.app.ui.components
 
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.SystemClock
 import android.view.View
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -22,13 +17,16 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
@@ -37,6 +35,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -46,7 +45,11 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.spoticast.app.ui.theme.VoidBlack
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -317,7 +320,8 @@ fun createBlurredWashBitmap(source: Bitmap, size: Int = 36): Bitmap {
 /**
  * Full-bleed Rusty-inspired ambient background combining:
  *  1) Heavily downscaled & blurred album art wash with smooth crossfade
- *  2) Slow 24-second drifting 3-blob radial color mesh
+ *  2) Slow 24-second drifting 3-blob radial color mesh (cached brushes, 0 recompositions,
+ *     15fps sub-pixel cadence only while playing & visible, 0fps when paused/screensaver/off)
  *  3) Balanced dark cinema scrim for crisp text contrast on any cover art
  */
 @Composable
@@ -326,6 +330,7 @@ fun AmbientBackdrop(
     primaryColor: Color,
     secondaryColor: Color,
     accentColor: Color,
+    isAnimating: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val bubbleState = LocalBubbleWaveState.current
@@ -333,20 +338,27 @@ fun AmbientBackdrop(
     // the opaque backdrop so AmbientBackdrop stays live underneath the deformed foreground.
     if (bubbleState.isCapturingMeshForeground) return
 
-    val infinite = rememberInfiniteTransition(label = "ambient-mesh")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 24_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "mesh-phase",
-    )
-
+    val lifecycleOwner = LocalLifecycleOwner.current
     val density = LocalDensity.current
     val minFeatherPx = with(density) { 170.dp.toPx() }
     val showCoverColors = bubbleState.isRunning || !bubbleState.colorsRetracted
+
+    // Driven at ~15 FPS only when playing & visible (24s cycle = <0.8px/frame on a giant soft glow),
+    // and read strictly inside onDrawBehind so AmbientBackdrop never recomposes per frame.
+    val phaseState = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isAnimating, showCoverColors, lifecycleOwner) {
+        if (!isAnimating || !showCoverColors) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var lastTickMs = SystemClock.uptimeMillis()
+            while (true) {
+                delay(66L)
+                val now = SystemClock.uptimeMillis()
+                val dt = (now - lastTickMs).coerceIn(0L, 500L)
+                lastTickMs = now
+                phaseState.floatValue = (phaseState.floatValue + dt / 24_000f) % 1f
+            }
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize().clipToBounds().background(VoidBlack)) {
         // Base calm obsidian sheen visible outside the bubble / when colors are retracted
@@ -416,50 +428,70 @@ fun AmbientBackdrop(
                     }
                 }
 
-                // Layer 2: drifting 3-blob radial color mesh (inspired by Rusty's AmbientMeshView)
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val w = size.width
-                    val h = size.height
-                    if (w == 0f || h == 0f) return@Canvas
-                    val diag = hypot(w, h)
+                // Layer 2: drifting 3-blob radial color mesh with cached Brush shaders (0 allocs/frame)
+                val washPresent = coverWash != null
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val w = size.width
+                            val h = size.height
+                            val diag = hypot(w, h).coerceAtLeast(1f)
+                            val unitR = (diag * 0.55f).coerceAtLeast(1f)
+                            val meshAlpha = if (washPresent) 0.42f else 0.52f
+                            val brush1 = Brush.radialGradient(
+                                colors = listOf(primaryColor.copy(alpha = meshAlpha), Color.Transparent),
+                                center = Offset.Zero,
+                                radius = unitR,
+                            )
+                            val brush2 = Brush.radialGradient(
+                                colors = listOf(secondaryColor.copy(alpha = meshAlpha * 0.95f), Color.Transparent),
+                                center = Offset.Zero,
+                                radius = unitR,
+                            )
+                            val brush3 = Brush.radialGradient(
+                                colors = listOf(accentColor.copy(alpha = meshAlpha * 0.72f), Color.Transparent),
+                                center = Offset.Zero,
+                                radius = unitR,
+                            )
 
-                    fun drawBlob(
-                        color: Color,
-                        baseX: Float,
-                        baseY: Float,
-                        baseR: Float,
-                        travelX: Float,
-                        travelY: Float,
-                        travelR: Float,
-                        blobPhase: Float,
-                        alpha: Float,
-                    ) {
-                        val a = sin((phase + blobPhase) * 2.0 * PI).toFloat()
-                        val cx = (baseX + travelX * a) * w
-                        val cy = (baseY + travelY * a) * h
-                        val r = ((baseR + travelR * a) * diag * 0.55f).coerceAtLeast(1f)
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(color.copy(alpha = alpha), Color.Transparent),
-                                center = Offset(cx, cy),
-                                radius = r,
-                            ),
-                            center = Offset(cx, cy),
-                            radius = r,
-                        )
-                    }
+                            onDrawBehind {
+                                if (w == 0f || h == 0f) return@onDrawBehind
+                                val phase = phaseState.floatValue
 
-                    val washPresent = coverWash != null
-                    val meshAlpha = if (washPresent) 0.42f else 0.52f
-                    drawBlob(primaryColor, 0.20f, 0.22f, 0.62f, 0.14f, 0.10f, 0.16f, 0.00f, meshAlpha)
-                    drawBlob(secondaryColor, 0.82f, 0.80f, 0.58f, -0.12f, -0.09f, -0.10f, 0.55f, meshAlpha * 0.95f)
-                    drawBlob(accentColor, 0.52f, 0.48f, 0.50f, -0.10f, 0.10f, 0.18f, 0.30f, meshAlpha * 0.72f)
-                }
+                                fun drawBlob(
+                                    brush: Brush,
+                                    baseX: Float,
+                                    baseY: Float,
+                                    baseR: Float,
+                                    travelX: Float,
+                                    travelY: Float,
+                                    travelR: Float,
+                                    blobPhase: Float,
+                                ) {
+                                    val a = sin((phase + blobPhase) * 2.0 * PI).toFloat()
+                                    val cx = (baseX + travelX * a) * w
+                                    val cy = (baseY + travelY * a) * h
+                                    val scaleR = (baseR + travelR * a).coerceAtLeast(0.05f)
+                                    withTransform({
+                                        translate(cx, cy)
+                                        scale(scaleR, scaleR, pivot = Offset.Zero)
+                                    }) {
+                                        drawCircle(brush = brush, radius = unitR, center = Offset.Zero)
+                                    }
+                                }
+
+                                drawBlob(brush1, 0.20f, 0.22f, 0.62f, 0.14f, 0.10f, 0.16f, 0.00f)
+                                drawBlob(brush2, 0.82f, 0.80f, 0.58f, -0.12f, -0.09f, -0.10f, 0.55f)
+                                drawBlob(brush3, 0.52f, 0.48f, 0.50f, -0.10f, 0.10f, 0.18f, 0.30f)
+                            }
+                        },
+                )
 
                 // Layer 3: balanced dark cinema scrim
-                val topAlpha = if (coverWash != null) 0.34f else 0.18f
-                val midAlpha = if (coverWash != null) 0.56f else 0.36f
-                val botAlpha = if (coverWash != null) 0.84f else 0.76f
+                val topAlpha = if (washPresent) 0.34f else 0.18f
+                val midAlpha = if (washPresent) 0.56f else 0.36f
+                val botAlpha = if (washPresent) 0.84f else 0.76f
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

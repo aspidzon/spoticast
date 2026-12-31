@@ -75,4 +75,27 @@ class AudioProtocolTest {
         assertEquals(0.6f, samples[8], 0.0001f)
         assertEquals(-0.6f, samples[9], 0.0001f)
     }
+
+    @Test
+    fun sanitizesNonFiniteAndClampsOnPostFadeFastPath() {
+        val samples = floatArrayOf(
+            Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY,
+            2.5f, -3.0f, 0.42f, -0.75f,
+        )
+        val updated = AudioProtocol.sanitizeAndFadeInFloat(
+            samples = samples,
+            count = samples.size,
+            channels = 2,
+            fadeFramesDone = 100,
+            fadeTotalFrames = 100,
+        )
+        assertEquals(100, updated)
+        assertEquals(0f, samples[0], 0.0001f)
+        assertEquals(0f, samples[1], 0.0001f)
+        assertEquals(0f, samples[2], 0.0001f)
+        assertEquals(1f, samples[3], 0.0001f)
+        assertEquals(-1f, samples[4], 0.0001f)
+        assertEquals(0.42f, samples[5], 0.0001f)
+        assertEquals(-0.75f, samples[6], 0.0001f)
+    }
 }

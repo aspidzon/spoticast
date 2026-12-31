@@ -25,7 +25,6 @@ data class AppSettings(
     val verboseLogs: Boolean = false,
     val volumeNormalization: String = "auto", // auto | off | quiet | normal | loud
     val audioQuality: String = "auto", // auto | low | normal | high | very_high | lossless
-    val lastVolume: Int = 50,
     val appLanguage: String = "system", // system | es | en
     val installedSoloistVersion: String? = null,
     val installedSoloistAbi: String? = null,
@@ -34,23 +33,19 @@ data class AppSettings(
 ) {
     companion object {
         fun defaultDeviceName(context: Context? = null): String {
-            val friendly = if (context != null) {
-                readUserDeviceName(context)
-            } else {
-                null
-            }
+            val friendly = if (context != null) readUserDeviceName(context) else null
             val label = friendly ?: Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
             return "Spoticast · $label"
         }
 
         private fun readUserDeviceName(context: Context): String? {
             val resolver = context.contentResolver
-            val candidates = listOf(
-                runCatching { Settings.Global.getString(resolver, Settings.Global.DEVICE_NAME) }.getOrNull(),
-                runCatching { Settings.System.getString(resolver, "device_name") }.getOrNull(),
-                runCatching { Settings.Secure.getString(resolver, "bluetooth_name") }.getOrNull(),
-            )
-            return candidates.firstOrNull { !it.isNullOrBlank() }?.trim()
+            return runCatching { Settings.Global.getString(resolver, Settings.Global.DEVICE_NAME) }.getOrNull()
+                ?.takeIf { it.isNotBlank() }?.trim()
+                ?: runCatching { Settings.System.getString(resolver, "device_name") }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }?.trim()
+                ?: runCatching { Settings.Secure.getString(resolver, "bluetooth_name") }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }?.trim()
         }
     }
 }
@@ -62,14 +57,20 @@ class AppPreferences(private val context: Context) {
 
     private val securePrefs: SharedPreferences by lazy { createEncryptedPrefs() }
 
-    private val _settings = MutableStateFlow(readSettings())
+    @Volatile
+    private var cachedApiKey: String? = null
+    @Volatile
+    private var apiKeyLoaded: Boolean = false
+    @Volatile
+    private var cachedLastVolume: Int = prefs.getInt(KEY_LAST_VOLUME, 50).coerceIn(0, 100)
+
+    private val _settings = MutableStateFlow(readInitialSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
     private fun createEncryptedPrefs(): SharedPreferences {
         return try {
             buildEncryptedPrefs()
         } catch (e: Throwable) {
-            // Recover cleanly if Android Keystore key was invalidated (e.g. backup restore)
             LogStore.warn("Prefs", "EncryptedSharedPreferences corrupto, reiniciando: ${e.message}")
             runCatching {
                 val file = File(context.applicationInfo.dataDir, "shared_prefs/$SECURE_PREFS_NAME.xml")
@@ -92,8 +93,8 @@ class AppPreferences(private val context: Context) {
         )
     }
 
-    private fun readSettings(): AppSettings {
-        val apiKey = runCatching { securePrefs.getString(KEY_API_KEY, null) }.getOrNull()
+    private fun readInitialSettings(): AppSettings {
+        val hasKey = !getApiKey().isNullOrBlank()
         return AppSettings(
             onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_DONE, false),
             termsAccepted = prefs.getBoolean(KEY_TERMS_ACCEPTED, false),
@@ -110,104 +111,128 @@ class AppPreferences(private val context: Context) {
                 ?.takeIf { it in VALID_NORM_MODES } ?: "auto",
             audioQuality = prefs.getString(KEY_AUDIO_QUALITY, "auto")
                 ?.takeIf { it in VALID_QUALITIES } ?: "auto",
-            lastVolume = prefs.getInt(KEY_LAST_VOLUME, 50).coerceIn(0, 100),
             appLanguage = prefs.getString(KEY_APP_LANGUAGE, "system")
                 ?.takeIf { it in VALID_LANGUAGES } ?: "system",
             installedSoloistVersion = prefs.getString(KEY_SOLOIST_VERSION, null),
             installedSoloistAbi = prefs.getString(KEY_SOLOIST_ABI, null),
             installedSoloistFingerprint = prefs.getString(KEY_SOLOIST_FINGERPRINT, null),
-            hasApiKey = !apiKey.isNullOrBlank(),
+            hasApiKey = hasKey,
         )
     }
 
-    private fun refresh() {
-        _settings.value = readSettings()
+    private inline fun updateState(transform: (AppSettings) -> AppSettings) {
+        _settings.value = transform(_settings.value)
     }
 
-    fun getApiKey(): String? = runCatching {
-        securePrefs.getString(KEY_API_KEY, null)?.takeIf { it.isNotBlank() }
-    }.getOrNull()
+    fun getApiKey(): String? {
+        if (!apiKeyLoaded) {
+            cachedApiKey = runCatching {
+                securePrefs.getString(KEY_API_KEY, null)?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+            apiKeyLoaded = true
+        }
+        return cachedApiKey
+    }
 
     fun saveApiKey(rawKey: String) {
         val trimmed = rawKey.trim()
         securePrefs.edit().putString(KEY_API_KEY, trimmed).apply()
-        refresh()
+        cachedApiKey = trimmed.takeIf { it.isNotBlank() }
+        apiKeyLoaded = true
+        updateState { it.copy(hasApiKey = cachedApiKey != null) }
     }
 
     fun setTermsAccepted(accepted: Boolean) {
+        if (_settings.value.termsAccepted == accepted) return
         prefs.edit().putBoolean(KEY_TERMS_ACCEPTED, accepted).apply()
-        refresh()
+        updateState { it.copy(termsAccepted = accepted) }
     }
 
     fun setDeviceName(name: String) {
         val cleaned = name.trim().ifEmpty { AppSettings.defaultDeviceName(context) }
+        if (_settings.value.deviceName == cleaned) return
         prefs.edit().putString(KEY_DEVICE_NAME, cleaned).apply()
-        refresh()
+        updateState { it.copy(deviceName = cleaned) }
     }
 
     fun setOnboardingCompleted(completed: Boolean) {
+        if (_settings.value.onboardingCompleted == completed) return
         prefs.edit().putBoolean(KEY_ONBOARDING_DONE, completed).apply()
-        refresh()
+        updateState { it.copy(onboardingCompleted = completed) }
     }
 
     fun setStartOnBoot(enabled: Boolean) {
+        if (_settings.value.startOnBoot == enabled) return
         prefs.edit().putBoolean(KEY_START_ON_BOOT, enabled).apply()
-        refresh()
+        updateState { it.copy(startOnBoot = enabled) }
     }
 
     fun setKeepScreenOn(enabled: Boolean) {
+        if (_settings.value.keepScreenOn == enabled) return
         prefs.edit().putBoolean(KEY_KEEP_SCREEN_ON, enabled).apply()
-        refresh()
+        updateState { it.copy(keepScreenOn = enabled) }
     }
 
     fun setFullscreenImmersive(enabled: Boolean) {
+        if (_settings.value.fullscreenImmersive == enabled) return
         prefs.edit().putBoolean(KEY_FULLSCREEN, enabled).apply()
-        refresh()
+        updateState { it.copy(fullscreenImmersive = enabled) }
     }
 
     fun setScreensaverEnabled(enabled: Boolean) {
+        if (_settings.value.screensaverEnabled == enabled) return
         prefs.edit().putBoolean(KEY_SCREENSAVER_ENABLED, enabled).apply()
-        refresh()
+        updateState { it.copy(screensaverEnabled = enabled) }
     }
 
     fun setScreensaverTimeoutSec(seconds: Int) {
-        prefs.edit().putInt(KEY_SCREENSAVER_TIMEOUT, seconds.coerceAtLeast(0)).apply()
-        refresh()
+        val safe = seconds.coerceAtLeast(0)
+        if (_settings.value.screensaverTimeoutSec == safe) return
+        prefs.edit().putInt(KEY_SCREENSAVER_TIMEOUT, safe).apply()
+        updateState { it.copy(screensaverTimeoutSec = safe) }
     }
 
     fun setOledBlackScreensaver(enabled: Boolean) {
+        if (_settings.value.oledBlackScreensaver == enabled) return
         prefs.edit().putBoolean(KEY_OLED_BLACK, enabled).apply()
-        refresh()
+        updateState { it.copy(oledBlackScreensaver = enabled) }
     }
 
     fun setVerboseLogs(enabled: Boolean) {
+        if (_settings.value.verboseLogs == enabled) return
         prefs.edit().putBoolean(KEY_VERBOSE_LOGS, enabled).apply()
-        refresh()
+        updateState { it.copy(verboseLogs = enabled) }
     }
 
     fun setVolumeNormalization(mode: String) {
         val safe = if (mode in VALID_NORM_MODES) mode else "auto"
+        if (_settings.value.volumeNormalization == safe) return
         prefs.edit().putString(KEY_VOLUME_NORM, safe).apply()
-        refresh()
+        updateState { it.copy(volumeNormalization = safe) }
     }
 
     fun setAudioQuality(quality: String) {
         val safe = if (quality in VALID_QUALITIES) quality else "auto"
+        if (_settings.value.audioQuality == safe) return
         prefs.edit().putString(KEY_AUDIO_QUALITY, safe).apply()
-        refresh()
+        updateState { it.copy(audioQuality = safe) }
     }
 
+    fun getLastVolume(): Int = cachedLastVolume
+
+    // Stored outside AppSettings StateFlow so volume changes never recompose the UI tree.
     fun setLastVolume(volume: Int) {
         val safe = volume.coerceIn(0, 100)
-        if (prefs.getInt(KEY_LAST_VOLUME, -1) == safe) return
+        if (cachedLastVolume == safe) return
+        cachedLastVolume = safe
         prefs.edit().putInt(KEY_LAST_VOLUME, safe).apply()
-        refresh()
     }
 
     fun setAppLanguage(lang: String) {
         val safe = if (lang in VALID_LANGUAGES) lang else "system"
+        if (_settings.value.appLanguage == safe) return
         prefs.edit().putString(KEY_APP_LANGUAGE, safe).apply()
-        refresh()
+        updateState { it.copy(appLanguage = safe) }
     }
 
     fun setInstalledSoloistInfo(version: String?, abi: String?, fingerprint: String? = null) {
@@ -218,7 +243,13 @@ class AppPreferences(private val context: Context) {
                 if (fingerprint != null) putString(KEY_SOLOIST_FINGERPRINT, fingerprint)
             }
             .apply()
-        refresh()
+        updateState {
+            it.copy(
+                installedSoloistVersion = version,
+                installedSoloistAbi = abi,
+                installedSoloistFingerprint = fingerprint ?: it.installedSoloistFingerprint,
+            )
+        }
     }
 
     companion object {

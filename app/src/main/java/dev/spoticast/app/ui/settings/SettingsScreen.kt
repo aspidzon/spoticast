@@ -64,13 +64,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -115,8 +115,12 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val logLines by LogStore.lines.collectAsState()
-    val updateState by AppUpdater.state.collectAsState()
+    val logLines by LogStore.lines.collectAsStateWithLifecycle()
+    val updateState by AppUpdater.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        LogStore.syncSnapshot()
+    }
 
     var deviceNameDraft by remember(settings.deviceName) { mutableStateOf(settings.deviceName) }
     var showApiKeyDialog by remember { mutableStateOf(false) }
@@ -412,6 +416,7 @@ fun SettingsScreen(
                                     AppUpdater.checkForUpdates(
                                         currentVersion = BuildConfig.VERSION_NAME,
                                         abi = app.runtimeManager.detectedAbi,
+                                        baseClient = app.sharedHttpClient,
                                     )
                                 }
                             },
@@ -449,7 +454,11 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
-                                    AppUpdater.checkForUpdates(BuildConfig.VERSION_NAME, app.runtimeManager.detectedAbi)
+                                    AppUpdater.checkForUpdates(
+                                        BuildConfig.VERSION_NAME,
+                                        app.runtimeManager.detectedAbi,
+                                        app.sharedHttpClient,
+                                    )
                                 }
                             },
                             shape = CircleShape,
@@ -597,7 +606,11 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
-                                    AppUpdater.checkForUpdates(BuildConfig.VERSION_NAME, app.runtimeManager.detectedAbi)
+                                    AppUpdater.checkForUpdates(
+                                        BuildConfig.VERSION_NAME,
+                                        app.runtimeManager.detectedAbi,
+                                        app.sharedHttpClient,
+                                    )
                                 }
                             },
                             shape = CircleShape,
