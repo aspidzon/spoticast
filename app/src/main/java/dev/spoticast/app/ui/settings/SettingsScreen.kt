@@ -91,6 +91,7 @@ import dev.spoticast.app.runtime.LogStore
 import dev.spoticast.app.service.ServiceSnapshot
 import dev.spoticast.app.service.ServiceStatus
 import dev.spoticast.app.service.SoloistService
+import dev.spoticast.app.ui.components.performButtonClickHaptic
 import dev.spoticast.app.ui.components.spoticastSafeArea
 import dev.spoticast.app.ui.theme.DangerRed
 import dev.spoticast.app.ui.theme.SpotifyGreen
@@ -206,7 +207,10 @@ fun SettingsScreen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             FilledTonalIconButton(
-                onClick = onBack,
+                onClick = {
+                    performButtonClickHaptic(context)
+                    onBack()
+                },
                 shape = RoundedCornerShape(16.dp),
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = SurfaceCard,
@@ -282,6 +286,14 @@ fun SettingsScreen(
                         Text(stringResource(R.string.settings_btn_stop))
                     }
                 }
+            }
+
+            // Scheduled Playback Card
+            SectionCard(title = stringResource(R.string.settings_schedule_card)) {
+                ScheduledPlaybackSectionContent(
+                    app = app,
+                    settings = settings,
+                )
             }
 
             // Receiver Config Card

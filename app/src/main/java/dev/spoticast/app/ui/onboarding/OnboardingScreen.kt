@@ -93,6 +93,7 @@ import dev.spoticast.app.runtime.DownloadResult
 import dev.spoticast.app.runtime.SoloistInspectResult
 import dev.spoticast.app.service.SoloistService
 import dev.spoticast.app.ui.components.SpotifyConnectGuideAnimation
+import dev.spoticast.app.ui.components.performButtonClickHaptic
 import dev.spoticast.app.ui.components.spoticastSafeArea
 import dev.spoticast.app.ui.theme.SpotifyGreen
 import dev.spoticast.app.ui.theme.SurfaceCard
@@ -428,7 +429,14 @@ fun OnboardingScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (step > 0) {
-                    TextButton(onClick = { if (!isDownloading) step-- }) {
+                    TextButton(
+                        onClick = {
+                            if (!isDownloading) {
+                                performButtonClickHaptic(context)
+                                step--
+                            }
+                        },
+                    ) {
                         Text(stringResource(R.string.common_back), color = TextSecondary)
                     }
                 } else {

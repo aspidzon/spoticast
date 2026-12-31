@@ -7,9 +7,13 @@ import android.provider.Settings
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import dev.spoticast.app.runtime.LogStore
+import dev.spoticast.app.scheduler.ScheduledPlayback
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
 
 data class AppSettings(
@@ -30,6 +34,7 @@ data class AppSettings(
     val installedSoloistAbi: String? = null,
     val installedSoloistFingerprint: String? = null,
     val hasApiKey: Boolean = false,
+    val hasSearchCredentials: Boolean = false,
 ) {
     companion object {
         fun defaultDeviceName(context: Context? = null): String {
@@ -62,7 +67,18 @@ class AppPreferences(private val context: Context) {
     @Volatile
     private var apiKeyLoaded: Boolean = false
     @Volatile
+    private var cachedSearchClientId: String? = null
+    @Volatile
+    private var cachedSearchClientSecret: String? = null
+    @Volatile
+    private var searchCredsLoaded: Boolean = false
+    @Volatile
     private var cachedLastVolume: Int = prefs.getInt(KEY_LAST_VOLUME, 50).coerceIn(0, 100)
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
 
     private val _settings = MutableStateFlow(readInitialSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -95,6 +111,7 @@ class AppPreferences(private val context: Context) {
 
     private fun readInitialSettings(): AppSettings {
         val hasKey = !getApiKey().isNullOrBlank()
+        val hasSearch = !getSpotifyClientId().isNullOrBlank() && !getSpotifyClientSecret().isNullOrBlank()
         return AppSettings(
             onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_DONE, false),
             termsAccepted = prefs.getBoolean(KEY_TERMS_ACCEPTED, false),
@@ -117,6 +134,7 @@ class AppPreferences(private val context: Context) {
             installedSoloistAbi = prefs.getString(KEY_SOLOIST_ABI, null),
             installedSoloistFingerprint = prefs.getString(KEY_SOLOIST_FINGERPRINT, null),
             hasApiKey = hasKey,
+            hasSearchCredentials = hasSearch,
         )
     }
 
@@ -140,6 +158,75 @@ class AppPreferences(private val context: Context) {
         cachedApiKey = trimmed.takeIf { it.isNotBlank() }
         apiKeyLoaded = true
         updateState { it.copy(hasApiKey = cachedApiKey != null) }
+    }
+
+    private fun ensureSearchCredsLoaded() {
+        if (!searchCredsLoaded) {
+            cachedSearchClientId = runCatching {
+                securePrefs.getString(KEY_SPOTIFY_CLIENT_ID, null)?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+            cachedSearchClientSecret = runCatching {
+                securePrefs.getString(KEY_SPOTIFY_CLIENT_SECRET, null)?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+            searchCredsLoaded = true
+        }
+    }
+
+    fun getSpotifyClientId(): String? {
+        ensureSearchCredsLoaded()
+        return cachedSearchClientId
+    }
+
+    fun getSpotifyClientSecret(): String? {
+        ensureSearchCredsLoaded()
+        return cachedSearchClientSecret
+    }
+
+    fun saveSpotifySearchCredentials(clientId: String, clientSecret: String) {
+        val cleanId = clientId.trim()
+        val cleanSecret = clientSecret.trim()
+        securePrefs.edit()
+            .putString(KEY_SPOTIFY_CLIENT_ID, cleanId)
+            .putString(KEY_SPOTIFY_CLIENT_SECRET, cleanSecret)
+            .apply()
+        cachedSearchClientId = cleanId.takeIf { it.isNotBlank() }
+        cachedSearchClientSecret = cleanSecret.takeIf { it.isNotBlank() }
+        searchCredsLoaded = true
+        val hasBoth = cachedSearchClientId != null && cachedSearchClientSecret != null
+        updateState { it.copy(hasSearchCredentials = hasBoth) }
+    }
+
+    fun clearSpotifySearchCredentials() {
+        securePrefs.edit()
+            .remove(KEY_SPOTIFY_CLIENT_ID)
+            .remove(KEY_SPOTIFY_CLIENT_SECRET)
+            .apply()
+        cachedSearchClientId = null
+        cachedSearchClientSecret = null
+        searchCredsLoaded = true
+        updateState { it.copy(hasSearchCredentials = false) }
+    }
+
+    fun getScheduledPlayback(): ScheduledPlayback? {
+        val raw = prefs.getString(KEY_SCHEDULED_PLAYBACK, null)?.takeIf { it.isNotBlank() }
+            ?: return null
+        val parsed = runCatching { json.decodeFromString<ScheduledPlayback>(raw) }.getOrNull()
+            ?: return null
+        // Drop stale expired schedules left over from a previous day/session
+        if (parsed.targetEpochMs <= System.currentTimeMillis() - 5_000L) {
+            setScheduledPlayback(null)
+            return null
+        }
+        return parsed
+    }
+
+    fun setScheduledPlayback(schedule: ScheduledPlayback?) {
+        if (schedule == null) {
+            prefs.edit().remove(KEY_SCHEDULED_PLAYBACK).apply()
+        } else {
+            val encoded = json.encodeToString(schedule)
+            prefs.edit().putString(KEY_SCHEDULED_PLAYBACK, encoded).apply()
+        }
     }
 
     fun setTermsAccepted(accepted: Boolean) {
@@ -257,6 +344,9 @@ class AppPreferences(private val context: Context) {
         private const val SECURE_PREFS_NAME = "spoticast_secure_prefs"
 
         private const val KEY_API_KEY = "soloist_api_key"
+        private const val KEY_SPOTIFY_CLIENT_ID = "spotify_web_client_id"
+        private const val KEY_SPOTIFY_CLIENT_SECRET = "spotify_web_client_secret"
+        private const val KEY_SCHEDULED_PLAYBACK = "scheduled_playback_json"
         private const val KEY_ONBOARDING_DONE = "onboarding_completed"
         private const val KEY_TERMS_ACCEPTED = "terms_accepted"
         private const val KEY_DEVICE_NAME = "device_name"

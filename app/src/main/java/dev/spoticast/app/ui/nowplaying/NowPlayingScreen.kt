@@ -126,6 +126,7 @@ import dev.spoticast.app.ui.components.LocalBubbleWaveState
 import dev.spoticast.app.ui.components.SpotifyConnectGuideAnimation
 import dev.spoticast.app.ui.components.bubbleSmoothstep
 import dev.spoticast.app.ui.components.createBlurredWashBitmap
+import dev.spoticast.app.ui.components.performButtonClickHaptic
 import dev.spoticast.app.ui.components.rememberSpoticastSafePadding
 import dev.spoticast.app.ui.components.spoticastSafeArea
 import dev.spoticast.app.ui.theme.SpotifyGreen
@@ -486,6 +487,7 @@ fun NowPlayingScreen(
                         .size(38.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .clickable {
+                            performButtonClickHaptic(context)
                             onUserInteraction()
                             onOpenSettings()
                         },

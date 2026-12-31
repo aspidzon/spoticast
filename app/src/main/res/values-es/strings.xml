@@ -175,6 +175,44 @@
     <string name="settings_logs_copied_all">Todos los logs copiados</string>
     <string name="settings_logs_empty">Sin eventos todavía…</string>
 
+    <!-- Reproducción programada -->
+    <string name="settings_schedule_card">Reproducción programada</string>
+    <string name="settings_schedule_desc">Elegí un tema y definí la hora, minuto y segundo exacto en el que querés que empiece a sonar automáticamente.</string>
+    <string name="schedule_search_label">Buscar tema o pegar link de Spotify</string>
+    <string name="schedule_search_placeholder">Nombre, artista o open.spotify.com/track/…</string>
+    <string name="schedule_search_action">Buscar</string>
+    <string name="schedule_paste_link">Pegar del portapapeles</string>
+    <string name="schedule_clipboard_empty">El portapapeles está vacío</string>
+    <string name="schedule_use_current">Tema actual</string>
+    <string name="schedule_queue_chip">Cola (%1$d)</string>
+    <string name="schedule_search_api_setup">API búsqueda</string>
+    <string name="schedule_search_api_ready">API búsqueda ✓</string>
+    <string name="schedule_needs_creds_msg">Para buscar por nombre en Spotify, agregá tu Client ID y Client Secret desde Spotify for Developers — o pegá directamente cualquier link de Spotify / elegí el tema actual sin configurar nada.</string>
+    <string name="schedule_configure_search_btn">Configurar búsqueda de Spotify</string>
+    <string name="schedule_no_results">No se encontraron temas para \"%1$s\".</string>
+    <string name="schedule_selected_label">TEMA ELEGIDO</string>
+    <string name="schedule_time_title">Hora exacta de inicio (HH:MM:SS)</string>
+    <string name="schedule_unit_hour">HS</string>
+    <string name="schedule_unit_min">MIN</string>
+    <string name="schedule_unit_sec">SEG</string>
+    <string name="schedule_day_today">Hoy</string>
+    <string name="schedule_day_tomorrow">Mañana</string>
+    <string name="schedule_countdown_label">Suena en %1$s</string>
+    <string name="schedule_preview_summary">Sonará %1$s a las %2$s (en %3$s)</string>
+    <string name="schedule_btn_arm">Programar reproducción</string>
+    <string name="schedule_btn_update">Actualizar programación</string>
+    <string name="schedule_saved_toast">Programado \"%1$s\" para las %2$s</string>
+    <string name="schedule_cancelled_toast">Programación cancelada</string>
+    <string name="schedule_fired_banner">Reproducción programada iniciada: \"%1$s\"</string>
+    <string name="schedule_failed_banner">No se pudo reproducir \"%1$s\": %2$s</string>
+    <string name="dialog_search_creds_title">Credenciales de búsqueda de Spotify</string>
+    <string name="dialog_search_creds_desc">Creá una app en Spotify for Developers y pegá tu Client ID y Client Secret para buscar temas por nombre. Se guardan cifrados en este dispositivo.</string>
+    <string name="dialog_search_creds_open_dashboard">Abrir Spotify Dashboard</string>
+    <string name="dialog_search_client_id">Client ID</string>
+    <string name="dialog_search_client_secret">Client Secret</string>
+    <string name="dialog_search_creds_saved">Credenciales de búsqueda guardadas</string>
+    <string name="dialog_search_creds_clear">Borrar</string>
+
     <!-- Diálogo API Key -->
     <string name="dialog_api_key_title">Actualizar API Key</string>
     <string name="dialog_api_key_desc">Pega tu nueva clave spak_… de Spotify for Developers. Se guardará cifrada con EncryptedSharedPreferences.</string>

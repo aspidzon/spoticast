@@ -23,8 +23,12 @@ import dev.spoticast.app.SpoticastApp
 import dev.spoticast.app.bridge.AudioBridgeServer
 import dev.spoticast.app.bridge.DnsBridgeServer
 import dev.spoticast.app.runtime.LogStore
+import dev.spoticast.app.scheduler.ScheduleEvent
+import dev.spoticast.app.scheduler.ScheduledPlayback
+import dev.spoticast.app.scheduler.ScheduledTimeCalculator
 import dev.spoticast.app.ui.components.ConnectFeedbackEngine
 import dev.spoticast.app.ws.PlaybackUiState
+import dev.spoticast.app.ws.SoloistEntity
 import dev.spoticast.app.ws.SoloistWebSocketClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +86,15 @@ object ServiceStateHolder {
     private val _playback = MutableStateFlow(PlaybackUiState())
     val playback: StateFlow<PlaybackUiState> = _playback.asStateFlow()
 
+    private val _queue = MutableStateFlow<List<SoloistEntity>>(emptyList())
+    val queue: StateFlow<List<SoloistEntity>> = _queue.asStateFlow()
+
+    private val _scheduledPlayback = MutableStateFlow<ScheduledPlayback?>(null)
+    val scheduledPlayback: StateFlow<ScheduledPlayback?> = _scheduledPlayback.asStateFlow()
+
+    private val _lastScheduleEvent = MutableStateFlow<ScheduleEvent?>(null)
+    val lastScheduleEvent: StateFlow<ScheduleEvent?> = _lastScheduleEvent.asStateFlow()
+
     private val _connectPulse = MutableStateFlow(0L)
     val connectPulse: StateFlow<Long> = _connectPulse.asStateFlow()
 
@@ -120,8 +133,21 @@ object ServiceStateHolder {
         _playback.value = state
     }
 
+    fun updateQueue(items: List<SoloistEntity>) {
+        _queue.value = items
+    }
+
+    fun updateScheduledPlayback(schedule: ScheduledPlayback?) {
+        _scheduledPlayback.value = schedule
+    }
+
+    fun emitScheduleEvent(event: ScheduleEvent?) {
+        _lastScheduleEvent.value = event
+    }
+
     fun resetPlayback() {
         _playback.value = PlaybackUiState()
+        _queue.value = emptyList()
     }
 }
 
@@ -170,8 +196,11 @@ class SoloistService : Service() {
     private var supervisorJob: Job? = null
     private var wsWatcherJob: Job? = null
     private var resumeJob: Job? = null
+    private var scheduledPlaybackJob: Job? = null
     private var connectGateTimeoutJob: Job? = null
     private var connectFeedbackJob: Job? = null
+    @Volatile
+    private var suppressConnectFeedbackUntilMs: Long = 0L
     @Volatile
     private var lastKnownPlayback: PlaybackUiState = PlaybackUiState()
     @Volatile
@@ -202,6 +231,7 @@ class SoloistService : Service() {
      */
     private fun triggerConnectFeedback(notifyBridge: Boolean): Boolean {
         if (pendingResume != null || resumeJob?.isActive == true) return false
+        if (System.currentTimeMillis() < suppressConnectFeedbackUntilMs) return false
         if (connectAudioGateActive) return true
 
         val now = System.currentTimeMillis()
@@ -299,7 +329,11 @@ class SoloistService : Service() {
 
         initPowerLocks()
 
-        wsClient = SoloistWebSocketClient(serviceScope, app.sharedHttpClient) { state ->
+        wsClient = SoloistWebSocketClient(
+            scope = serviceScope,
+            baseHttpClient = app.sharedHttpClient,
+            onQueueChanged = { items -> ServiceStateHolder.updateQueue(items) },
+        ) { state ->
             ServiceStateHolder.updatePlayback(state)
 
             if (state.wsConnected) {
@@ -345,6 +379,7 @@ class SoloistService : Service() {
         }
         ServiceStateHolder.commandClient = wsClient
         startBridges()
+        syncScheduledPlaybackJob()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -361,6 +396,8 @@ class SoloistService : Service() {
                 connectFeedbackJob = null
                 ConnectFeedbackEngine.stop(this)
                 lastKnownPlayback = PlaybackUiState()
+                scheduledPlaybackJob?.cancel()
+                scheduledPlaybackJob = null
                 resumeJob?.cancel()
                 wsWatcherJob?.cancel()
                 supervisorJob?.cancel()
@@ -397,6 +434,22 @@ class SoloistService : Service() {
                 return START_STICKY
             }
 
+            ACTION_SYNC_SCHEDULE -> {
+                val pending = app.preferences.getScheduledPlayback()
+                if (pending != null && supervisorJob?.isActive != true) {
+                    manualStop = false
+                    if (audioBridge == null || dnsBridge == null) startBridges()
+                    setReceiverLocks(true)
+                    val playback = ServiceStateHolder.playback.value
+                    val snap = ServiceStateHolder.snapshot.value
+                    lastNotificationKey = buildNotificationKey(playback, snap)
+                    startForegroundCompat(buildNotification(playback, snap))
+                    restartSupervisor()
+                }
+                syncScheduledPlaybackJob()
+                return START_STICKY
+            }
+
             ACTION_RESTART -> {
                 manualStop = false
                 if (audioBridge == null || dnsBridge == null) startBridges()
@@ -406,6 +459,7 @@ class SoloistService : Service() {
                 lastNotificationKey = buildNotificationKey(playback, snap)
                 startForegroundCompat(buildNotification(playback, snap))
                 restartSupervisor()
+                syncScheduledPlaybackJob()
                 return START_STICKY
             }
 
@@ -420,6 +474,7 @@ class SoloistService : Service() {
                 if (supervisorJob?.isActive != true) {
                     restartSupervisor()
                 }
+                syncScheduledPlaybackJob()
                 return START_STICKY
             }
         }
@@ -1028,6 +1083,77 @@ class SoloistService : Service() {
         )
     }
 
+    private fun syncScheduledPlaybackJob() {
+        scheduledPlaybackJob?.cancel()
+        scheduledPlaybackJob = null
+
+        val schedule = app.preferences.getScheduledPlayback()
+        ServiceStateHolder.updateScheduledPlayback(schedule)
+        if (schedule == null) return
+
+        scheduledPlaybackJob = serviceScope.launch {
+            val formatted = ScheduledTimeCalculator.formatTimeHms(
+                schedule.hour,
+                schedule.minute,
+                schedule.second,
+            )
+            LogStore.info("Scheduler", "Programado \"${schedule.title}\" para las $formatted")
+
+            while (isActive) {
+                val remaining = schedule.targetEpochMs - System.currentTimeMillis()
+                when {
+                    remaining <= 0L -> break
+                    remaining > 5_000L -> delay((remaining - 3_000L).coerceAtMost(30_000L))
+                    remaining > 250L -> delay(remaining - 100L)
+                    else -> delay(remaining.coerceAtMost(20L))
+                }
+            }
+            if (!isActive) return@launch
+            fireScheduledPlayback(schedule)
+        }
+    }
+
+    private suspend fun fireScheduledPlayback(schedule: ScheduledPlayback) {
+        // Suppress the 1.8s incoming cast SFX/mute gate so the track starts on the exact second
+        suppressConnectFeedbackUntilMs = System.currentTimeMillis() + 5_000L
+        app.preferences.setScheduledPlayback(null)
+        ServiceStateHolder.updateScheduledPlayback(null)
+
+        val waitDeadline = System.currentTimeMillis() + 4_000L
+        while (!wsClient.state.value.wsConnected && System.currentTimeMillis() < waitDeadline) {
+            delay(100L)
+        }
+
+        val state = wsClient.state.value
+        if (!state.wsConnected || !state.loggedIn) {
+            val reason = "Soloist no está conectado a Spotify Connect"
+            LogStore.error("Scheduler", "No se pudo disparar \"${schedule.title}\": $reason")
+            ServiceStateHolder.emitScheduleEvent(ScheduleEvent.Failed(schedule.title, reason))
+            return
+        }
+
+        if (!state.isActiveDevice) {
+            wsClient.activate()
+            delay(180L)
+        }
+        wsClient.playUri(schedule.trackUri)
+        LogStore.info(
+            "Scheduler",
+            "Reproduciendo tema programado: \"${schedule.title}\" (${schedule.trackUri})",
+        )
+        ServiceStateHolder.emitScheduleEvent(ScheduleEvent.Fired(schedule.title))
+
+        // Safety confirmation in case Soloist was waking up or already paused on the same track
+        delay(800L)
+        val live = ServiceStateHolder.playback.value
+        if (live.trackUri != schedule.trackUri) {
+            wsClient.playUri(schedule.trackUri)
+        } else if (!live.isPlaying) {
+            wsClient.seek(0L)
+            wsClient.play()
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
@@ -1038,6 +1164,8 @@ class SoloistService : Service() {
         connectFeedbackJob = null
         connectAudioGateActive = false
         ConnectFeedbackEngine.stop(this)
+        scheduledPlaybackJob?.cancel()
+        scheduledPlaybackJob = null
         resumeJob?.cancel()
         wsWatcherJob?.cancel()
         supervisorJob?.cancel()
@@ -1065,6 +1193,7 @@ class SoloistService : Service() {
         const val ACTION_PLAY_PAUSE = "dev.spoticast.app.action.PLAY_PAUSE"
         const val ACTION_NEXT = "dev.spoticast.app.action.NEXT"
         const val ACTION_PREV = "dev.spoticast.app.action.PREV"
+        const val ACTION_SYNC_SCHEDULE = "dev.spoticast.app.action.SYNC_SCHEDULE"
 
         fun start(context: Context) {
             val intent = Intent(context, SoloistService::class.java).apply { action = ACTION_START }
@@ -1079,6 +1208,25 @@ class SoloistService : Service() {
         fun stop(context: Context) {
             val intent = Intent(context, SoloistService::class.java).apply { action = ACTION_STOP }
             context.startService(intent)
+        }
+
+        fun schedulePlayback(context: Context, schedule: ScheduledPlayback) {
+            val app = context.applicationContext as SpoticastApp
+            app.preferences.setScheduledPlayback(schedule)
+            ServiceStateHolder.updateScheduledPlayback(schedule)
+            ServiceStateHolder.emitScheduleEvent(null)
+            val intent = Intent(context, SoloistService::class.java).apply { action = ACTION_SYNC_SCHEDULE }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun cancelScheduledPlayback(context: Context) {
+            val app = context.applicationContext as SpoticastApp
+            app.preferences.setScheduledPlayback(null)
+            ServiceStateHolder.updateScheduledPlayback(null)
+            if (ServiceStateHolder.snapshot.value.status != ServiceStatus.STOPPED) {
+                val intent = Intent(context, SoloistService::class.java).apply { action = ACTION_SYNC_SCHEDULE }
+                runCatching { context.startService(intent) }
+            }
         }
 
         /**

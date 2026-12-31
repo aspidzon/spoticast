@@ -10,8 +10,15 @@ data class SoloistCoverImage(
 )
 
 @Serializable
+data class SoloistArtistName(
+    val uri: String = "",
+    val name: String = "",
+)
+
+@Serializable
 data class SoloistIdentity(
     val name: String = "",
+    val artists: List<SoloistArtistName> = emptyList(),
 )
 
 @Serializable
@@ -50,8 +57,12 @@ data class SoloistEntity(
     val artistsLabel: String
         get() = decorations?.creators
             ?.mapNotNull { it.entity?.displayName?.takeIf(String::isNotBlank) }
+            ?.takeIf { it.isNotEmpty() }
             ?.joinToString(", ")
-            .orEmpty()
+            ?: decorations?.identity?.artists
+                ?.mapNotNull { it.name.takeIf(String::isNotBlank) }
+                ?.joinToString(", ")
+                .orEmpty()
     val durationMs: Long get() = decorations?.playback?.durationMs ?: 0L
     val bestCoverUrl: String?
         get() {

@@ -19,6 +19,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -133,6 +134,20 @@ object SoloistProtocolParser {
         return type to next
     }
 
+    fun parseQueueEvent(rawJson: String): List<SoloistEntity>? {
+        val obj = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+            ?: return null
+        if (obj["type"]?.jsonPrimitive?.content != "queue_changed") return null
+        val upcoming = obj["upcoming"]?.let { elem ->
+            runCatching {
+                elem.jsonArray.mapNotNull { item ->
+                    runCatching { json.decodeFromJsonElement<SoloistEntity>(item) }.getOrNull()
+                }
+            }.getOrNull()
+        } ?: emptyList()
+        return upcoming.filter { it.uri.startsWith("spotify:track:") && it.displayName.isNotBlank() }
+    }
+
     private fun applyPlaybackState(current: PlaybackUiState, obj: JsonObject): PlaybackUiState {
         val status = obj["status"]?.jsonPrimitive?.content ?: current.status
         val item = obj["item"]?.let {
@@ -182,10 +197,12 @@ class SoloistWebSocketClient internal constructor(
     private val nowEpochMsProvider: () -> Long,
     private val sendOverride: ((String) -> Boolean)?,
     baseHttpClient: OkHttpClient? = null,
+    private val onQueueChanged: (List<SoloistEntity>) -> Unit = {},
 ) {
     constructor(
         scope: CoroutineScope,
         baseHttpClient: OkHttpClient? = null,
+        onQueueChanged: (List<SoloistEntity>) -> Unit = {},
         onStateChanged: (PlaybackUiState) -> Unit = {},
     ) : this(
         scope = scope,
@@ -193,6 +210,7 @@ class SoloistWebSocketClient internal constructor(
         nowEpochMsProvider = { System.currentTimeMillis() },
         sendOverride = null,
         baseHttpClient = baseHttpClient,
+        onQueueChanged = onQueueChanged,
     )
 
     // No periodic pingInterval: socket runs over local loopback to a supervised child process,
@@ -280,6 +298,10 @@ class SoloistWebSocketClient internal constructor(
 
     internal fun handleIncomingMessage(text: String) {
         val (eventType, nextState) = SoloistProtocolParser.applyEventWithType(_state.value, text)
+        if (eventType == "queue_changed") {
+            SoloistProtocolParser.parseQueueEvent(text)?.let(onQueueChanged)
+            return
+        }
         _state.value = nextState
         onStateChanged(nextState)
         when (eventType) {
@@ -416,6 +438,10 @@ class SoloistWebSocketClient internal constructor(
 
     fun requestState() {
         sendRaw(SoloistProtocolParser.buildCommand("get_state"))
+    }
+
+    fun requestQueue(limit: Int = 10) {
+        sendRaw(SoloistProtocolParser.buildCommand("get_queue") { put("limit", limit) })
     }
 
     fun disconnect() {

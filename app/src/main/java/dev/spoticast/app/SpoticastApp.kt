@@ -10,6 +10,8 @@ import dev.spoticast.app.data.AppPreferences
 import dev.spoticast.app.runtime.LogStore
 import dev.spoticast.app.runtime.RuntimeManager
 import dev.spoticast.app.runtime.SoloistDownloader
+import dev.spoticast.app.scheduler.SpotifyTrackSearchClient
+import dev.spoticast.app.service.ServiceStateHolder
 import dev.spoticast.app.updater.AppUpdater
 import okhttp3.OkHttpClient
 import java.io.File
@@ -33,10 +35,15 @@ class SpoticastApp : Application(), ImageLoaderFactory {
         SoloistDownloader(this, runtimeManager, sharedHttpClient)
     }
 
+    val trackSearchClient: SpotifyTrackSearchClient by lazy {
+        SpotifyTrackSearchClient(sharedHttpClient)
+    }
+
     override fun onCreate() {
         super.onCreate()
         preferences = AppPreferences(this)
         runtimeManager = RuntimeManager(this)
+        ServiceStateHolder.updateScheduledPlayback(preferences.getScheduledPlayback())
         runCatching { AppUpdater.clearCachedApk(this) }
         LogStore.info("App", "Spoticast iniciado · ABI=${runtimeManager.detectedAbi.androidAbi} · ${runtimeManager.detectedAbi.soloistLabel}")
     }

@@ -175,6 +175,44 @@
     <string name="settings_logs_copied_all">All logs copied</string>
     <string name="settings_logs_empty">No events yet…</string>
 
+    <!-- Scheduled playback -->
+    <string name="settings_schedule_card">Scheduled playback</string>
+    <string name="settings_schedule_desc">Pick a track and set the exact hour, minute, and second you want it to start playing automatically.</string>
+    <string name="schedule_search_label">Search track or paste Spotify link</string>
+    <string name="schedule_search_placeholder">Song name, artist, or open.spotify.com/track/…</string>
+    <string name="schedule_search_action">Search</string>
+    <string name="schedule_paste_link">Paste from clipboard</string>
+    <string name="schedule_clipboard_empty">Clipboard is empty</string>
+    <string name="schedule_use_current">Current track</string>
+    <string name="schedule_queue_chip">Queue (%1$d)</string>
+    <string name="schedule_search_api_setup">Search API</string>
+    <string name="schedule_search_api_ready">Search API ✓</string>
+    <string name="schedule_needs_creds_msg">To search Spotify by track name, add your free Spotify Client ID &amp; Secret from Spotify for Developers — or paste any Spotify track link / pick the current track right away.</string>
+    <string name="schedule_configure_search_btn">Configure Spotify search</string>
+    <string name="schedule_no_results">No tracks found for \"%1$s\".</string>
+    <string name="schedule_selected_label">SELECTED TRACK</string>
+    <string name="schedule_time_title">Exact start time (HH:MM:SS)</string>
+    <string name="schedule_unit_hour">HR</string>
+    <string name="schedule_unit_min">MIN</string>
+    <string name="schedule_unit_sec">SEC</string>
+    <string name="schedule_day_today">Today</string>
+    <string name="schedule_day_tomorrow">Tomorrow</string>
+    <string name="schedule_countdown_label">Starts in %1$s</string>
+    <string name="schedule_preview_summary">Will play %1$s at %2$s (in %3$s)</string>
+    <string name="schedule_btn_arm">Schedule playback</string>
+    <string name="schedule_btn_update">Update schedule</string>
+    <string name="schedule_saved_toast">Scheduled \"%1$s\" for %2$s</string>
+    <string name="schedule_cancelled_toast">Scheduled playback cancelled</string>
+    <string name="schedule_fired_banner">Started scheduled track: \"%1$s\"</string>
+    <string name="schedule_failed_banner">Could not play \"%1$s\": %2$s</string>
+    <string name="dialog_search_creds_title">Spotify search credentials</string>
+    <string name="dialog_search_creds_desc">Create an app in Spotify for Developers and paste its Client ID &amp; Client Secret to search tracks by name. Stored encrypted on this device.</string>
+    <string name="dialog_search_creds_open_dashboard">Open Spotify Dashboard</string>
+    <string name="dialog_search_client_id">Client ID</string>
+    <string name="dialog_search_client_secret">Client Secret</string>
+    <string name="dialog_search_creds_saved">Spotify search credentials saved</string>
+    <string name="dialog_search_creds_clear">Remove</string>
+
     <!-- API Key dialog -->
     <string name="dialog_api_key_title">Update API Key</string>
     <string name="dialog_api_key_desc">Paste your new spak_… key from Spotify for Developers. It is stored encrypted with EncryptedSharedPreferences.</string>

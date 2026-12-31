@@ -1,6 +1,7 @@
 # Keep Kotlinx Serialization models & generated serializers
 -keepattributes *Annotation*, InnerClasses, Signature, EnclosingMethod
 -keep class dev.spoticast.app.ws.** { *; }
+-keep class dev.spoticast.app.scheduler.** { *; }
 -keep class dev.spoticast.app.updater.GitHubRelease { *; }
 -keep class dev.spoticast.app.updater.GitHubRelease$** { *; }
 -keep class dev.spoticast.app.updater.ReleaseAsset { *; }
