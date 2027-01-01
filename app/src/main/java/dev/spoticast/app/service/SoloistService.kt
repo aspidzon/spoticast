@@ -1136,16 +1136,24 @@ class SoloistService : Service() {
             wsClient.activate()
             delay(180L)
         }
+        val desiredVol = schedule.targetVolume?.coerceIn(0, 100)
+        if (desiredVol != null) {
+            wsClient.setVolume(desiredVol)
+        }
         wsClient.playUri(schedule.trackUri)
+        val volSuffix = desiredVol?.let { " · vol=$it%" }.orEmpty()
         LogStore.info(
             "Scheduler",
-            "Reproduciendo tema programado: \"${schedule.title}\" (${schedule.trackUri})",
+            "Reproduciendo tema programado: \"${schedule.title}\" (${schedule.trackUri})$volSuffix",
         )
         ServiceStateHolder.emitScheduleEvent(ScheduleEvent.Fired(schedule.title))
 
         // Safety confirmation in case Soloist was waking up or already paused on the same track
         delay(800L)
         val live = ServiceStateHolder.playback.value
+        if (desiredVol != null && live.volume != desiredVol) {
+            wsClient.setVolume(desiredVol)
+        }
         if (live.trackUri != schedule.trackUri) {
             wsClient.playUri(schedule.trackUri)
         } else if (!live.isPlaying) {

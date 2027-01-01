@@ -195,6 +195,10 @@
     <string name="schedule_unit_hour">HR</string>
     <string name="schedule_unit_min">MIN</string>
     <string name="schedule_unit_sec">SEC</string>
+    <string name="schedule_volume_title">Playback volume</string>
+    <string name="schedule_volume_keep_desc">Keep current volume</string>
+    <string name="schedule_volume_custom_desc">Set to %1$d%% when track starts</string>
+    <string name="schedule_volume_badge">Vol %1$d%%</string>
     <string name="schedule_day_today">Today</string>
     <string name="schedule_day_tomorrow">Tomorrow</string>
     <string name="schedule_countdown_label">Starts in %1$s</string>

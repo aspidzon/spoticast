@@ -1,8 +1,12 @@
 package dev.spoticast.app
 
+import dev.spoticast.app.scheduler.ScheduledPlayback
 import dev.spoticast.app.scheduler.ScheduledTimeCalculator
 import dev.spoticast.app.scheduler.SpotifyTrackSearchClient
 import dev.spoticast.app.ws.SoloistProtocolParser
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -160,5 +164,28 @@ class ScheduledPlaybackTest {
         assertEquals("spotify:track:2JRo0gjbX4GrCqBYdRohoo", upcoming?.first()?.uri)
         assertEquals("Next Song", upcoming?.first()?.displayName)
         assertEquals("Artist One", upcoming?.first()?.artistsLabel)
+    }
+
+    @Test
+    fun serializesScheduledPlaybackWithAndWithoutTargetVolume() {
+        val json = Json { ignoreUnknownKeys = true }
+        val withVol = ScheduledPlayback(
+            trackUri = "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
+            title = "Test",
+            artist = "Artist",
+            hour = 0,
+            minute = 0,
+            second = 0,
+            targetEpochMs = 1_800_000_000_000L,
+            targetVolume = 85,
+        )
+        val roundTrip = json.decodeFromString<ScheduledPlayback>(json.encodeToString(withVol))
+        assertEquals(85, roundTrip.targetVolume)
+
+        val legacyJson = """
+            {"trackUri":"spotify:track:4cOdK2wGLETKBW3PvgPWqT","title":"Test","artist":"Artist","hour":0,"minute":0,"second":0,"targetEpochMs":1800000000000}
+        """.trimIndent()
+        val legacy = json.decodeFromString<ScheduledPlayback>(legacyJson)
+        assertNull(legacy.targetVolume)
     }
 }

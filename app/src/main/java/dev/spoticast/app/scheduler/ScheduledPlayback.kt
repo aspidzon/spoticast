@@ -25,6 +25,7 @@ data class ScheduledPlayback(
     val minute: Int,
     val second: Int,
     val targetEpochMs: Long,
+    val targetVolume: Int? = null,
 )
 
 sealed interface ScheduleEvent {

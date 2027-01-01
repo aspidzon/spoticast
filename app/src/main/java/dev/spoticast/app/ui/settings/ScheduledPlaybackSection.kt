@@ -27,6 +27,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AlarmOff
@@ -51,7 +54,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -115,6 +122,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private const val SPOTIFY_DASHBOARD_URL = "https://developer.spotify.com/dashboard"
 
@@ -177,6 +185,10 @@ internal fun ScheduledPlaybackSectionContent(
     var targetHour by remember { mutableIntStateOf(activeSchedule?.hour ?: 0) }
     var targetMinute by remember { mutableIntStateOf(activeSchedule?.minute ?: 0) }
     var targetSecond by remember { mutableIntStateOf(activeSchedule?.second ?: 0) }
+    var customVolumeEnabled by remember { mutableStateOf(activeSchedule?.targetVolume != null) }
+    var targetVolume by remember {
+        mutableIntStateOf((activeSchedule?.targetVolume ?: playback.volume).coerceIn(0, 100))
+    }
 
     var showCredsDialog by remember { mutableStateOf(false) }
     var clientIdDraft by remember { mutableStateOf("") }
@@ -275,6 +287,9 @@ internal fun ScheduledPlaybackSectionContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val activeVolumeBadge = active.targetVolume?.let { vol ->
+                            stringResource(R.string.schedule_volume_badge, vol)
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -286,7 +301,11 @@ internal fun ScheduledPlaybackSectionContent(
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
-                                text = "$dayLabel · $formattedTime",
+                                text = if (activeVolumeBadge != null) {
+                                    "$dayLabel · $formattedTime · $activeVolumeBadge"
+                                } else {
+                                    "$dayLabel · $formattedTime"
+                                },
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     fontFeatureSettings = "tnum",
@@ -784,6 +803,118 @@ internal fun ScheduledPlaybackSectionContent(
         }
     }
 
+    // Optional target volume at playback start
+    Surface(
+        color = Color(0xFF101218),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp)),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = when {
+                            !customVolumeEnabled -> Icons.AutoMirrored.Rounded.VolumeUp
+                            targetVolume == 0 -> Icons.AutoMirrored.Rounded.VolumeOff
+                            targetVolume <= 45 -> Icons.AutoMirrored.Rounded.VolumeDown
+                            else -> Icons.AutoMirrored.Rounded.VolumeUp
+                        },
+                        contentDescription = null,
+                        tint = if (customVolumeEnabled) SpotifyGreen else TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column {
+                        Text(
+                            text = stringResource(R.string.schedule_volume_title),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = TextPrimary,
+                        )
+                        Text(
+                            text = if (customVolumeEnabled) {
+                                stringResource(R.string.schedule_volume_custom_desc, targetVolume)
+                            } else {
+                                stringResource(R.string.schedule_volume_keep_desc)
+                            },
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                            color = TextSecondary,
+                        )
+                    }
+                }
+                Switch(
+                    checked = customVolumeEnabled,
+                    onCheckedChange = { enabled ->
+                        performButtonClickHaptic(context)
+                        customVolumeEnabled = enabled
+                    },
+                    colors = SwitchDefaults.colors(checkedTrackColor = SpotifyGreen),
+                )
+            }
+
+            if (customVolumeEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.VolumeDown,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Slider(
+                        value = targetVolume.toFloat(),
+                        valueRange = 0f..100f,
+                        onValueChange = { v ->
+                            val rounded = v.roundToInt().coerceIn(0, 100)
+                            if (rounded != targetVolume) {
+                                if ((rounded == 0 && targetVolume > 0) || (rounded == 100 && targetVolume < 100)) {
+                                    performButtonClickHaptic(context)
+                                }
+                                targetVolume = rounded
+                            }
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = SpotifyGreen,
+                            activeTrackColor = SpotifyGreen,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.2f),
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "${targetVolume}%",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = SpotifyGreen,
+                        modifier = Modifier.width(42.dp),
+                        textAlign = TextAlign.End,
+                    )
+                }
+            }
+        }
+    }
+
     // Live target summary
     val previewTargetEpochMs = ScheduledTimeCalculator.computeNextTriggerEpochMs(
         hour = targetHour,
@@ -840,6 +971,7 @@ internal fun ScheduledPlaybackSectionContent(
                 minute = targetMinute,
                 second = targetSecond,
                 targetEpochMs = triggerMs,
+                targetVolume = if (customVolumeEnabled) targetVolume.coerceIn(0, 100) else null,
             )
             SoloistService.schedulePlayback(context, schedule)
             val hms = ScheduledTimeCalculator.formatTimeHms(targetHour, targetMinute, targetSecond)

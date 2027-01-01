@@ -195,6 +195,10 @@
     <string name="schedule_unit_hour">HS</string>
     <string name="schedule_unit_min">MIN</string>
     <string name="schedule_unit_sec">SEG</string>
+    <string name="schedule_volume_title">Volumen al reproducir</string>
+    <string name="schedule_volume_keep_desc">Mantener el volumen actual</string>
+    <string name="schedule_volume_custom_desc">Fijar en %1$d%% al empezar el tema</string>
+    <string name="schedule_volume_badge">Vol %1$d%%</string>
     <string name="schedule_day_today">Hoy</string>
     <string name="schedule_day_tomorrow">Mañana</string>
     <string name="schedule_countdown_label">Suena en %1$s</string>
